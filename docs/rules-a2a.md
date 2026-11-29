@@ -421,11 +421,13 @@ Cross-binding findings omit task IDs and probe text.
 This opt-in v1.0 rule checks one advertised gRPC endpoint. Set
 `--a2a-grpc-target grpcs://host:port` or `a2a_grpc_target` in `batesian.yaml`.
 Plaintext `grpc://` is accepted only for loopback fixtures. The configured
-address must match an unambiguous v1.0 gRPC interface in the target's HTTP Agent
-Card. For a tenant-scoped interface, the rule sends its advertised `tenant` in
-each request. The card alone never authorizes a connection to another host or
-port. A config value is tied to the `target` in the same file. Explicit
-`--proxy` is not supported by this prototype.
+address must match a v1.0 gRPC interface in the target's HTTP Agent Card. If
+the address advertises tenant routing, each principal needs a distinct route
+whose `tenant` exactly matches its configured label. Each task operation uses
+the task owner's route, including cross-principal and anonymous controls.
+The card alone never authorizes a connection to another host or port. A config
+value is tied to the `target` in the same file. Explicit `--proxy` is not
+supported by this prototype.
 
 Two principals need distinct credentials and tenant labels. Each creates a
 task and reads its own unique text. The rule checks access in both directions.
@@ -433,8 +435,8 @@ Each direction needs its own explicitly denied anonymous control before a
 cross-tenant read can produce a confirmed finding. An inconclusive direction
 does not discard a finding from the other direction. Public tasks and
 unverified owner reads cannot produce confirmed findings. Direct `Message`
-replies and unsupported calls are not tested. Conflicting or empty tenant routes
-at the same address are reported as incomplete coverage.
+replies and unsupported calls are not tested. Mixed scoped and unscoped routes,
+missing principal routes, and empty tenant values are incomplete coverage.
 After a denied cross-principal `GetTask`, the rule walks up to three `ListTasks`
 pages per caller with a maximum page size of 100. It requires the owner's
 exact task ID and private marker in the list, then checks that anonymous
