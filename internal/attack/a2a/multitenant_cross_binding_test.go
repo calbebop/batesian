@@ -80,6 +80,17 @@ func crossBindingServer(mode string) *httptest.Server {
 			if mode == "mixed-rpc-tenants" {
 				interfaces = append(interfaces, map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0", "tenant": "A"})
 			}
+			if strings.HasPrefix(mode, "multi-rest") {
+				if mode == "multi-rest-first-unsupported" {
+					restInterface["url"] = server.URL + "/missing"
+				}
+				interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest-alt", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
+				if mode == "multi-rest-over-cap" {
+					for i := 0; i < 3; i++ {
+						interfaces = append(interfaces, map[string]string{"url": fmt.Sprintf("%s/missing-%d", server.URL, i), "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
+					}
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"supportedInterfaces": interfaces})
 			return
@@ -142,12 +153,18 @@ func crossBindingServer(mode string) *httptest.Server {
 			}
 			return
 		}
-		if behavior == "unsupported-rest" || !strings.HasPrefix(r.URL.Path, "/rest/") {
+		restBase := "/rest"
+		if strings.HasPrefix(mode, "multi-rest") && strings.HasPrefix(r.URL.Path, "/rest-alt/") {
+			restBase = "/rest-alt"
+		}
+		if behavior == "unsupported-rest" || !strings.HasPrefix(r.URL.Path, restBase+"/") {
 			http.NotFound(w, r)
 			return
 		}
+		restLeak := strings.HasPrefix(mode, "multi-rest") &&
+			(restBase == "/rest-alt" || mode == "multi-rest-both-leak")
 		who := tenantOf(r)
-		if r.Method == http.MethodPost && r.URL.Path == "/rest/message:send" {
+		if r.Method == http.MethodPost && r.URL.Path == restBase+"/message:send" {
 			if who == "" || behavior == "rest-leak-reader-unusable" && who == "B" {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -176,13 +193,13 @@ func crossBindingServer(mode string) *httptest.Server {
 			}})
 			return
 		}
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/tasks/") {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, restBase+"/tasks/") {
 			queryTenant := r.URL.Query().Get("tenant")
 			if scoped && queryTenant != "scope-a" {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			taskID := strings.TrimPrefix(r.URL.Path, "/rest/tasks/")
+			taskID := strings.TrimPrefix(r.URL.Path, restBase+"/tasks/")
 			value, ok := lookup(taskID)
 			if routed && (!ok || queryTenant != value.owner) {
 				w.WriteHeader(http.StatusNotFound)
@@ -192,7 +209,7 @@ func crossBindingServer(mode string) *httptest.Server {
 				(value.source == "rest" || behavior != "rest-leak" && behavior != "both-leak" &&
 					behavior != "public-rest" && behavior != "rest-leak-redacted-owner" &&
 					behavior != "rest-leak-reader-unusable" && behavior != "wrong-task-id" &&
-					behavior != "wrong-source-denial-id") {
+					behavior != "wrong-source-denial-id" && !restLeak) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -253,6 +270,10 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"routed-missing-rest", 0, true},
 		{"routed-mixed-rpc", 0, true},
 		{"routed-mixed-rest", 0, true},
+		{"multi-rest", 1, false},
+		{"multi-rest-both-leak", 2, false},
+		{"multi-rest-first-unsupported", 1, true},
+		{"multi-rest-over-cap", 1, true},
 		{"unsupported-rest", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
