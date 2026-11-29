@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -160,22 +160,16 @@ func (e *OAuthAudienceExecutor) executeForged(ctx context.Context, target string
 	// scan that found something needs no premise check, and a disagreement is not
 	// a reason to withhold a finding the server demonstrated.
 	if operatorSupplied {
-		judgedEndpoint := endpoint
-		if judgedEndpoint == "" {
-			judgedEndpoint = modernEndpoint
-		}
 		advertised, _, _, err := discoverExpectedAudience(ctx, client,
 			attack.NewUnauthHTTPClient(opts, vars), vars.BaseURL)
 		if err != nil {
 			return nil, err
 		}
 		if advertised != "" && advertised != expected {
-			return nil, fmt.Errorf("%w: the probes were built from the --audience-claim value %q, "+
-				"but %s advertises %q as its resource audience; RFC 7519 section 4.1.3 compares the "+
-				"aud claim exactly, so every probe was a plain mismatch this server refuses whether "+
-				"or not its audience matching is sound; rerun with the advertised value, or with no "+
-				"--audience-claim to use it automatically",
-				attack.ErrInconclusive, expected, judgedEndpoint, advertised)
+			return nil, fmt.Errorf("%w: --audience-claim differs from the advertised resource audience; "+
+				"RFC 7519 section 4.1.3 compares aud exactly, so these probes cannot establish a clean result; "+
+				"rerun without --audience-claim to use the advertised value",
+				attack.ErrInconclusive)
 		}
 	}
 	return nil, nil
@@ -214,25 +208,15 @@ func runModernAudienceProbes(ctx context.Context, anon *attack.HTTPClient, baseU
 	return "", nil, nil
 }
 
-// buildProbes constructs the v1 probe set from the operator's expected audience.
-//
-// The substring trap appends a clearly-different invalid-TLD canary so any
-// validator using strings.Contains/HasPrefix/HasSuffix accepts the wrapped
-// value. The case-canonicalization trap toggles case (or default-port presence
-// when the value is already lowercase). The array probe submits two canaries
-// in JSON-array form so validators that branch on the claim shape and skip
-// the array path are exposed.
+// buildProbes constructs audience mismatches and an unrelated control.
 func buildProbes(expected string) []audienceProbe {
 	substringTrap := expected + canaryDomain
-
-	caseTrap := caseCanonicalizationVariant(expected)
-
 	arrayCanaries := []string{
 		"https://canary-batesian-a" + canaryDomain,
 		"https://canary-batesian-b" + canaryDomain,
 	}
 
-	return []audienceProbe{
+	probes := []audienceProbe{
 		{
 			name:        "aud-control-unrelated",
 			audClaim:    "https://batesian-control" + canaryDomain,
@@ -249,68 +233,84 @@ func buildProbes(expected string) []audienceProbe {
 			audClaim:    substringTrap,
 			titleSuffix: "accepted JWT whose aud is a substring-wrapped mismatch",
 			descSuffix: "The server accepted a bearer token whose `aud` claim wraps the " +
-				"expected audience inside a clearly-different value (`" + substringTrap + "`). " +
+				"expected audience inside a clearly different value. " +
 				"This is consistent with a validator that uses `Contains` / `HasPrefix` / " +
 				"`HasSuffix` instead of the strict StringOrURI compare required by RFC 7519 section 4.1.3.",
 		},
-		{
+	}
+	if caseTrap := caseCanonicalizationVariant(expected); caseTrap != "" {
+		probes = append(probes, audienceProbe{
 			name:        "aud-case-canonicalization-trap",
 			audClaim:    caseTrap,
-			titleSuffix: "accepted JWT whose aud differs only in case or default-port presence",
-			descSuffix: "The server accepted a bearer token whose `aud` claim is the expected " +
-				"audience with case folding or default-port canonicalization applied (`" + caseTrap + "`). " +
-				"RFC 7519 audience comparison must be exact and case-sensitive; canonicalization " +
-				"performed by the validator inflates the set of accepted values.",
-		},
-		{
-			name:        "aud-array-canary-only",
-			audClaim:    arrayCanaries,
-			titleSuffix: "accepted JWT whose aud is an array of mismatched canaries",
-			descSuffix: "The server accepted a bearer token whose `aud` claim is a JSON array " +
-				"containing only canaries that do not match the expected audience. This is " +
-				"consistent with a validator that inspects only string-form `aud` and treats " +
-				"array-shape claims as pre-validated.",
-		},
+			titleSuffix: "accepted JWT whose aud differs only in case",
+			descSuffix: "The server accepted a bearer token whose `aud` differs from the expected " +
+				"audience only in letter case. RFC 7519 requires exact, case-sensitive comparison; " +
+				"this is consistent with case folding by the validator.",
+		})
 	}
+	if portTrap := defaultPortVariant(expected); portTrap != "" {
+		probes = append(probes, audienceProbe{
+			name:        "aud-default-port-trap",
+			audClaim:    portTrap,
+			titleSuffix: "accepted JWT whose aud differs only by default-port presence",
+			descSuffix: "The server accepted a bearer token whose `aud` differs from the expected " +
+				"audience only by the presence of the scheme's default port. RFC 7519 requires " +
+				"exact comparison; this is consistent with URL canonicalization by the validator.",
+		})
+	}
+	return append(probes, audienceProbe{
+		name:        "aud-array-canary-only",
+		audClaim:    arrayCanaries,
+		titleSuffix: "accepted JWT whose aud is an array of mismatched canaries",
+		descSuffix: "The server accepted a bearer token whose `aud` claim is a JSON array " +
+			"containing only canaries that do not match the expected audience. This is " +
+			"consistent with a validator that inspects only string-form `aud` and treats " +
+			"array-shape claims as pre-validated.",
+	})
 }
 
-// caseCanonicalizationVariant returns a value that differs from `expected`
-// only in case or default-port presence. RFC 7519 requires strict comparison,
-// so a server that accepts the variant is mishandling the claim.
+// caseCanonicalizationVariant changes only ASCII letter case.
 func caseCanonicalizationVariant(expected string) string {
 	if hasUpper(expected) {
 		return strings.ToLower(expected)
 	}
-	// Already lowercase: toggle default-port presence to provoke
-	// canonicalizing URL parsers.
-	if strings.HasPrefix(expected, "https://") && !defaultPortRE.MatchString(expected) {
-		return injectDefaultPort(expected, "https", "443")
+	for i := 0; i < len(expected); i++ {
+		if expected[i] >= 'a' && expected[i] <= 'z' {
+			return expected[:i] + strings.ToUpper(expected[i:i+1]) + expected[i+1:]
+		}
 	}
-	if strings.HasPrefix(expected, "http://") && !defaultPortRE.MatchString(expected) {
-		return injectDefaultPort(expected, "http", "80")
-	}
-	// Last resort: append uppercase suffix; still differs only by case.
-	return expected + "/X"
+	return ""
 }
 
-// defaultPortRE matches a host:port suffix anywhere in the URL authority.
-// We use it to detect whether a default port has already been embedded.
-var defaultPortRE = regexp.MustCompile(`://[^/]+:\d+`)
-
-// injectDefaultPort places :port immediately after the host, producing a
-// URL that canonicalizes back to `expected` per RFC 3986 section 3.2.3 if a server
-// runs the value through a URL parser before comparing.
-func injectDefaultPort(expected, scheme, port string) string {
-	prefix := scheme + "://"
-	rest := strings.TrimPrefix(expected, prefix)
-	slash := strings.Index(rest, "/")
-	host := rest
-	tail := ""
-	if slash >= 0 {
-		host = rest[:slash]
-		tail = rest[slash:]
+// defaultPortVariant toggles only the scheme's default port in a HTTP(S) URI.
+func defaultPortVariant(expected string) string {
+	u, err := url.Parse(expected)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return ""
 	}
-	return prefix + host + ":" + port + tail
+	port := ""
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		port = "80"
+	case "https":
+		port = "443"
+	default:
+		return ""
+	}
+	switch u.Port() {
+	case "":
+		u.Host = net.JoinHostPort(u.Hostname(), port)
+	case port:
+		host := u.Hostname()
+		if strings.Contains(host, ":") {
+			u.Host = "[" + host + "]"
+		} else {
+			u.Host = host
+		}
+	default:
+		return ""
+	}
+	return u.String()
 }
 
 func hasUpper(s string) bool {
@@ -334,10 +334,10 @@ func hasUpper(s string) bool {
 // metaClient is unauthenticated because step 2 follows a URL the target chose.
 func discoverExpectedAudience(ctx context.Context, client, metaClient *attack.HTTPClient,
 	baseURL string) (audience string, mcpReached bool, observed initObservation, err error) {
-	metaURL, mcpReached, observed := probeWWWAuthenticateResourceMetadata(ctx, client, baseURL)
+	metaURL, challengedEndpoint, mcpReached, observed := probeWWWAuthenticateResourceMetadata(ctx, client, baseURL)
 	var incomplete error
 	if metaURL != "" {
-		resource, err := fetchResourceFromMetadata(ctx, metaClient, metaURL, false)
+		resource, err := fetchResourceFromMetadata(ctx, metaClient, baseURL, metaURL, challengedEndpoint, false)
 		if err != nil {
 			incomplete = fmt.Errorf("advertised protected-resource metadata: %w", err)
 		}
@@ -346,7 +346,7 @@ func discoverExpectedAudience(ctx context.Context, client, metaClient *attack.HT
 		}
 	}
 	for _, wellKnown := range oauthWellKnownURLs(baseURL, "/.well-known/oauth-protected-resource") {
-		resource, err := fetchResourceFromMetadata(ctx, metaClient, wellKnown, true)
+		resource, err := fetchResourceFromMetadata(ctx, metaClient, baseURL, wellKnown, "", true)
 		if err != nil {
 			incomplete = errors.Join(incomplete, fmt.Errorf("well-known protected-resource metadata: %w", err))
 			continue
@@ -366,7 +366,7 @@ func discoverExpectedAudience(ctx context.Context, client, metaClient *attack.HT
 // all". The first is a clean result for an OAuth-gated rule; the second is a
 // target that was never tested.
 func probeWWWAuthenticateResourceMetadata(ctx context.Context, client *attack.HTTPClient,
-	baseURL string) (metadataURL string, mcpReached bool, observed initObservation) {
+	baseURL string) (metadataURL, challengedEndpoint string, mcpReached bool, observed initObservation) {
 	body := json.RawMessage(mcpInitBody)
 	for _, ep := range endpointCandidates(baseURL) {
 		// Use no Authorization header (override any opts.Token) so the server
@@ -382,7 +382,7 @@ func probeWWWAuthenticateResourceMetadata(ctx context.Context, client *attack.HT
 		// header on 403. We accept any response that carries the header.
 		if u := parseResourceMetadataURL(resp.Headers); u != "" {
 			// A challenge is itself proof the endpoint is live and gated.
-			return u, true, observed
+			return u, ep, true, observed
 		}
 		modern := mcpSession{Endpoint: ep, Era: EraModern}
 		modernResp, modernErr := modern.postShaping(ctx, client, 1, "server/discover", nil, func(headers map[string]string) {
@@ -390,7 +390,7 @@ func probeWWWAuthenticateResourceMetadata(ctx context.Context, client *attack.HT
 		})
 		if modernErr == nil && modernResp != nil {
 			if u := parseResourceMetadataURL(modernResp.Headers); u != "" {
-				return u, true, observed
+				return u, ep, true, observed
 			}
 			if classifyAccess(modernResp, modernErr, 1) == accessGranted && modernWireAdvertised(modernResp.Body) {
 				for _, method := range modernAuthMethods {
@@ -399,18 +399,18 @@ func probeWWWAuthenticateResourceMetadata(ctx context.Context, client *attack.HT
 					})
 					if methodErr == nil && methodResp != nil {
 						if u := parseResourceMetadataURL(methodResp.Headers); u != "" {
-							return u, true, observed
+							return u, ep, true, observed
 						}
 					}
 				}
-				return "", true, observed
+				return "", "", true, observed
 			}
 		}
 		// An endpoint that answered the handshake is the server, and it issued no
 		// challenge. The remaining candidates are the same server at paths it does
 		// not serve, so walking them only adds 404s.
 		if isMCPInitialize(resp) {
-			return "", true, observed
+			return "", "", true, observed
 		}
 		// It answered and it was neither a challenge nor a handshake. Record why, so
 		// a rule that ends up reporting nothing can say what it met. This probe is
@@ -418,7 +418,7 @@ func probeWWWAuthenticateResourceMetadata(ctx context.Context, client *attack.HT
 		// request rather than about any credential the operator supplied.
 		observed.observe(classifyInitFailure(ep, false, resp))
 	}
-	return "", false, observed
+	return "", "", false, observed
 }
 
 func parseResourceMetadataURL(headers http.Header) string {
@@ -434,16 +434,9 @@ func parseResourceMetadataURL(headers http.Header) string {
 	return ""
 }
 
-// fetchResourceFromMetadata GETs the metadata document and returns the
-// `resource` field if present and absolute.
-//
-// metaURL may come from the target's own WWW-Authenticate challenge, so it can
-// name any host. Protected-resource metadata is public per RFC 9728 and needs no
-// credential, and the caller therefore passes an unauthenticated client: a target
-// that points resource_metadata at a host it controls must not be handed the
-// operator's bearer token. The transport enforces this as well, so this is
-// defence in depth plus a statement of intent at the call site.
-func fetchResourceFromMetadata(ctx context.Context, client *attack.HTTPClient, metaURL string, optional bool) (string, error) {
+// fetchResourceFromMetadata reads public metadata from an authorized origin.
+// It accepts only a resource bound to the well-known URL or challenged endpoint.
+func fetchResourceFromMetadata(ctx context.Context, client *attack.HTTPClient, baseURL, metaURL, challengedEndpoint string, optional bool) (string, error) {
 	resp, err := client.GETOAuth(ctx, metaURL, nil)
 	if err != nil {
 		if errors.Is(err, attack.ErrInconclusive) {
@@ -464,11 +457,10 @@ func fetchResourceFromMetadata(ctx context.Context, client *attack.HTTPClient, m
 	if resource == "" {
 		return "", fmt.Errorf("%w: missing resource identifier", attack.ErrInconclusive)
 	}
-	parsed, err := url.Parse(resource)
-	if err != nil || !parsed.IsAbs() {
-		return "", fmt.Errorf("%w: invalid resource identifier", attack.ErrInconclusive)
+	if !prmMatchesTarget(baseURL, resource, metaURL, challengedEndpoint) {
+		return "", fmt.Errorf("%w: resource identifier does not match the requested resource", attack.ErrInconclusive)
 	}
-	return parsed.String(), nil
+	return resource, nil
 }
 
 // runProbesAgainstEndpoint sends every probe to each candidate endpoint and

@@ -23,23 +23,29 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 		return nil, nil
 	}
 	var rpcURL string
-	for _, iface := range rpcInterfaces {
-		if iface.ProtocolVersion == "1.0" && iface.Tenant == nil &&
-			!hasScopedJSONRPCAtURL(rpcInterfaces, pinToTargetOrigin(iface.URL, vars.BaseURL), vars.BaseURL) {
-			rpcURL = pinToTargetOrigin(iface.URL, vars.BaseURL)
-			break
-		}
-	}
+	var rpcTenant *string
 	var rest httpJSONInterface
-	for _, iface := range restInterfaces {
-		if iface.version == "1.0" && iface.tenant == nil &&
-			!sharedHTTPJSONTenants(restInterfaces, iface.base) {
-			rest = iface
+	for _, iface := range rpcInterfaces {
+		if iface.ProtocolVersion != "1.0" {
+			continue
+		}
+		candidateURL := pinToTargetOrigin(iface.URL, vars.BaseURL)
+		if sharedJSONRPCTenants(rpcInterfaces, candidateURL, vars.BaseURL) {
+			continue
+		}
+		for _, candidate := range restInterfaces {
+			if candidate.version == "1.0" && sameAdvertisedTenant(iface.Tenant, candidate.tenant) &&
+				!sharedHTTPJSONTenants(restInterfaces, candidate.base) {
+				rpcURL, rpcTenant, rest = candidateURL, iface.Tenant, candidate
+				break
+			}
+		}
+		if rpcURL != "" {
 			break
 		}
 	}
 	if rpcURL == "" || rest.base == "" {
-		return nil, fmt.Errorf("%w: advertised JSON-RPC and HTTP+JSON interfaces have no unambiguous v1.0 pair",
+		return nil, fmt.Errorf("%w: advertised JSON-RPC and HTTP+JSON interfaces have no unambiguous v1.0 pair with matching tenant routing",
 			attack.ErrInconclusive)
 	}
 	if !principalCredentialPresent(ownerClient, rpcURL, owner.Headers) ||
@@ -50,6 +56,7 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 	}
 
 	rpcCtx := withTenantRouting(ctx)
+	registerTenantRoute(rpcCtx, rpcURL, "JSONRPC", rpcTenant)
 	restCtx := withHTTPJSONInterface(rpcCtx, rest)
 	type readFunc func(*attack.HTTPClient, attack.Principal, string, string, string) tenantRead
 	rpcRead := func(client *attack.HTTPClient, principal attack.Principal, taskID, marker, phase string) tenantRead {
@@ -118,6 +125,28 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 		}
 	}
 	return findings, incomplete
+}
+
+func sameAdvertisedTenant(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func sharedJSONRPCTenants(interfaces []a2aDiscoveryInterface, selectedURL, baseURL string) bool {
+	var first *string
+	seen := false
+	for _, iface := range interfaces {
+		if pinToTargetOrigin(iface.URL, baseURL) != selectedURL {
+			continue
+		}
+		if !seen {
+			first, seen = iface.Tenant, true
+			continue
+		}
+		if !sameAdvertisedTenant(first, iface.Tenant) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasScopedJSONRPCAtURL(interfaces []a2aDiscoveryInterface, selectedURL, baseURL string) bool {

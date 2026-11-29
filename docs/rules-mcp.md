@@ -1,6 +1,6 @@
 # MCP Attack Rules
 
-Batesian ships **40 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+Batesian ships **41 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to MCP-specific semantics
 (OAuth 2.1 authorization, DCR, audience binding, discovery-chain metadata-fetch
@@ -199,6 +199,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-filesystem-suffix-001` | [Filesystem Trailing-Character Boundary](#mcp-filesystem-suffix-001) | Medium | indicator | CWE-436 |
 | `mcp-filesystem-symlink-001` | [Filesystem Symlink Metadata Exposure](#mcp-filesystem-symlink-001) | Low | indicator | CWE-200 |
 | `mcp-fetch-robots-001` | [Fetch Robots Path Canonicalization](#mcp-fetch-robots-001) | Low | indicator | CWE-41 |
+| `mcp-fetch-robots-redirect-001` | [Fetch Robots Redirect Enforcement](#mcp-fetch-robots-redirect-001) | Low | indicator | CWE-693 |
 | `mcp-scope-confusion-001` | [Tool Scope Confusion](#mcp-scope-confusion-001) | High | confirmed / indicator | CWE-285 |
 | `mcp-shadow-surface-001` | [Shadow MCP Surface on an Adjacent Port](#mcp-shadow-surface-001) | High / Medium / Low | confirmed / indicator | CWE-488 |
 | `mcp-tool-poisoning-001` | [Tool Manifest Integrity (Poisoning)](#mcp-tool-poisoning-001) | Medium | indicator | CWE-74 |
@@ -242,19 +243,24 @@ handshake is reported as **not tested**.
 
 Every probe is derived from that expected value, and RFC 7519 section 4.1.3
 compares the `aud` claim exactly, so a `--audience-claim` that does not byte-match
-what the server uses makes all four probes plain mismatches: the server refuses
+what the server uses makes all derived probes plain mismatches: the server refuses
 them whether or not its matching logic is sound. Before reporting clean on an
 operator-supplied value, the rule therefore checks it against the audience the
-server advertises and reports **not tested** when the two disagree, naming both.
+server advertises and reports **not tested** when the two disagree. The reason
+omits both audience values; rerun without `--audience-claim` to use the
+advertised value.
 A finding is never withheld for a disagreement. Hostname case is the likeliest way
 to hit this, since DNS is case-insensitive and audience comparison is not.
 
-It submits a **negative control** plus three trap probes as forged HS256 JWTs:
+It submits a **negative control** plus up to four trap probes as forged HS256 JWTs:
 
 - `aud-control-unrelated` - isolates the audience logic from blanket signature
   failures.
 - `aud-substring-trap` - catches `Contains` / `HasPrefix` / `HasSuffix` matchers.
-- `aud-case-canonicalization-trap` - catches lowercase/URL-canonicalizing matchers.
+- `aud-case-canonicalization-trap` - catches case-folding matchers when the
+  audience contains ASCII letters.
+- `aud-default-port-trap` - catches default-port canonicalization for HTTP(S)
+  audiences without a nondefault port.
 - `aud-array-canary-only` - catches validators that skip the array-shape branch.
 
 Every probe rides an MCP `initialize` request, and plenty of servers leave
@@ -1427,6 +1433,13 @@ Findings omit raw server names and version suffixes.
 - **mcp-git** >=2026.10.10 <2026.11.18 - promisor configuration command execution (GHSA-87qg-cmw8-jc5m; fixed in 2026.11.18)
 - **mcp-git** >=2026.11.4 <2026.11.18 - merge include command execution (GHSA-9vjp-x34c-xg6v; fixed in 2026.11.18)
 - **mcp-git** >=2026.10.10 <2026.11.18 - empty driver command execution (GHSA-pm7p-vphh-2cg7; fixed in 2026.11.18)
+- **mcp-git** >=2026.11.18 <2026.11.27 - remaining post-write repository check gap (GHSA-9vjp-x34c-xg6v; fixed in 2026.11.27)
+- **mcp-git** >=2026.10.10 <2026.11.27 - Git LFS configuration command execution (GHSA-6663-fm5v-gqm5; fixed in 2026.11.27)
+- **mcp-git** >=2026.10.10 <2026.11.27 - configured repository root retargeting (GHSA-3whj-m8jj-x97q; fixed in 2026.11.27)
+- **mcp-git** >=2026.11.4 <2026.11.27 - remote credential disclosure (GHSA-wvv2-676g-r57j; fixed in 2026.11.27)
+- **mcp-git** >=2026.10.10 <2026.11.27 - repository path environment disclosure (GHSA-f33v-89w7-f9vc; fixed in 2026.11.27)
+- **mcp-git** >=2026.10.10 <2026.11.27 - alternate object store race (GHSA-5pwg-5xfw-x322; fixed in 2026.11.27)
+- **mcp-git** >=2026.11.4 <2026.11.27 - ignored file overwrite during merge (GHSA-qf89-h82f-h5r5; fixed in 2026.11.27)
 - **serena** <1.5.2 - dashboard memory poisoning to RCE via DNS rebinding (CVE-2026-49471)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - path validation mismatch (GHSA-7rgq-gccq-qphx; fixed in 2.0.1)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - symlink metadata disclosure (GHSA-hhwq-wxfx-cj7g; fixed in 2.0.1)
@@ -1435,19 +1448,22 @@ Findings omit raw server names and version suffixes.
 - **secure-filesystem-server** >=1.0.0 <2.3.0 - read path symlink-swap race (GHSA-p9cv-8g75-4xcg; fixed in 2.3.0)
 - **secure-filesystem-server** >=1.0.0 <2.3.0 - move source-parent race (GHSA-7m4x-rv66-mxhh; fixed in 2.3.0)
 - **secure-filesystem-server** >=1.0.0 <2.4.0 - directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.0)
+- **secure-filesystem-server** >=2.4.0 <2.4.1 - remaining Windows directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.1)
+- **memory-server** >=1.0.0 <2.2.2 - temporary file permission race on Linux with a local actor (GHSA-48j5-hj63-c82c; fixed in 2.2.2)
 - **mcp-servers/everything** >=1.0.0 <2.3.1 or >=2026.1.14 <=2026.8.31 - NAT64 SSRF guard gap in `gzip-file-as-resource` (GHSA-38j4-j742-j7r3; fixed in 2.3.1)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - IDNA private-address guard bypass (GHSA-v38p-wf49-hx2j; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - robots.txt redirect bypass (GHSA-3jqg-r5pp-rmp2; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - NAT64 private-address guard bypass (GHSA-66qx-2266-pmj6; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <2026.11.11 - IPv6 site-local guard gap (GHSA-3rxj-6jhw-qfv7; fixed in 2026.11.11)
 - **mcp-fetch** >=2026.10.10 <2026.11.11 - robots path canonicalization bypass (GHSA-f9hh-cmx9-2f23; fixed in 2026.11.11)
+- **mcp-fetch** >=2026.10.10 <2026.11.27 - robots path separator and parameter bypass on affected origins (GHSA-g7v6-hfx3-8rv6; fixed in 2026.11.27)
 
 The `mcp-remote` client, Inspector and MCPJam control interfaces, and older Git
 server releases cannot be identified by a target MCP handshake. The
 `mcp-atlassian` handshake does not reliably report its package version. Check
 installed packages and the relevant control interfaces separately.
 
-The filesystem, Everything, fetch, `mcp-git`, and `serena` names match exactly.
+The filesystem, memory, Everything, fetch, `mcp-git`, and `serena` names match exactly.
 Bounds within a range must all match; Everything has two alternative release
 lines. A prerelease of a fixed version remains below that version. These
 advisories also affect older package releases. Earlier filesystem builds report
@@ -1455,13 +1471,17 @@ a static `0.2.0` server version, and earlier `mcp-fetch` and `mcp-server-git` bu
 report the SDK version. The inventory rule does not match those older ranges;
 verify the installed packages directly.
 
-The newer filesystem races need a competing local process; routine scans do not
-attempt them. The Git advisories require an untrusted repository; Batesian does
-not invoke Git tools. The fetch advisories need controlled network or origin
-fixtures. The Everything NAT64 issue needs a route through a NAT64 translator;
-the version check does not establish one.
-The 2026.11.11 Git confinement fix still has a Windows junction limitation;
-review that advisory before relying on `--repository` on Windows.
+The newer filesystem and memory races need a competing local process; routine
+scans do not attempt them. The 2.4.0 filesystem follow-on indicator applies only
+to Windows, which server metadata cannot establish. The Git advisories require
+an untrusted repository; Batesian does not invoke Git tools. The fetch
+advisories need controlled network or origin fixtures. The opt-in robots probe
+tests selected backslash and path-parameter variants only when the owned origin
+serves the same canary through each path.
+The separate redirect probe tests robots enforcement on a same-origin redirect.
+The Everything NAT64 issue needs a route through a NAT64 translator; the version
+check does not establish one. Git releases through 2026.11.18 retained a Windows
+junction limitation in `--repository` confinement.
 
 Every finding is an **indicator**. The version is self-reported and trivially
 spoofable, and matching a range does not prove the vulnerable code path is
@@ -1533,8 +1553,8 @@ authorize each task-related request independently.
 **Fetch Robots Path Canonicalization** | Severity: Low | indicator | CWE-41
 
 This check is opt-in. Host a disposable, text-only canary on an origin you own.
-It must serve the same 16-character-or-longer marker at both
-`/batesian-canary` and `//batesian-canary`, and serve only these two lines at
+By default, it must serve the same 16-character-or-longer marker at
+`/batesian-canary` and `//batesian-canary`. Serve only these two lines at
 `/robots.txt`:
 
 ```text
@@ -1554,18 +1574,74 @@ mcp_fetch_robots_probe:
   private_marker: batesian-canary-marker-2026
 ```
 
+To test the newer path spellings, set `variants` to one or more of
+`double_slash`, `backslash`, `encoded_backslash`, and `path_parameter`. An
+explicit list replaces the default double-slash selection. For example:
+
+```yaml
+  variants: [backslash, encoded_backslash, path_parameter]
+```
+
+For the sample private path, these variants request
+`/batesian-probe\..\batesian-canary`,
+`/batesian-probe%5c..%5cbatesian-canary`, and
+`/batesian-probe/..;/batesian-canary`, respectively. Select only spellings
+that your origin resolves to the canonical canary. Batesian checks every
+selected URL directly for the exact marker before calling the target tool.
+An unavailable variant makes the probe not tested.
+
 Run `batesian scan --rule-ids mcp-fetch-robots-001 --mcp-invoke-tool fetch`
 with that config. The scanner first checks the origin directly without target
 credentials or redirects. It then calls only a listed `fetch` tool declared
-read-only, using the two configured URLs. A finding requires an explicit
-robots-policy denial for the canonical path and the exact marker returned for
-the double-slash path. A second denial is clean; unrelated tool errors,
-unavailable canaries, and partial responses are not tested. Results omit the
-origin, paths, marker, and response text.
+read-only, using the canonical URL and selected alternate URLs. A finding
+requires an explicit robots-policy denial for the canonical path and the exact
+marker returned through an alternate path. A second denial is clean; unrelated
+tool errors, unavailable canaries, and partial responses are not tested.
+Results name matched variants but omit the origin, paths, marker, and response
+text.
 
-This tests the [published robots path advisory](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f9hh-cmx9-2f23),
+This tests the [double-slash advisory](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f9hh-cmx9-2f23)
+and selected variants from the [follow-on advisory](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-g7v6-hfx3-8rv6),
 not authentication or private-address filtering. The tool annotation is a
 server claim, so approve only a Fetch deployment you trust. The probe sends
 ordinary GET requests to the owned origin and remains disabled without its
 target-bound config and exact tool approval. The reference Fetch server runs
 over stdio by default; Batesian needs the tool exposed on a supported HTTP wire.
+
+---
+
+### mcp-fetch-robots-redirect-001
+
+**Fetch Robots Redirect Enforcement** | Severity: Low | indicator | CWE-693
+
+This check is opt-in. Host a disposable canary on an origin you own. Serve
+`/robots.txt` with only `User-agent: *` and `Disallow: /batesian-canary` on
+separate lines. Serve a text marker at `/batesian-canary`, and return HTTP 302
+from `/batesian-entry` with `Location: /batesian-canary`. The redirect response
+must not contain the marker. Use HTTPS unless the origin is loopback. Both
+Batesian and the target Fetch server must be able to reach the origin.
+
+```yaml
+target: https://mcp.example.com/mcp
+mcp_fetch_robots_redirect_probe:
+  origin: https://canary.example.com
+  private_path: /batesian-canary
+  private_marker: batesian-canary-marker-2026
+  redirect_path: /batesian-entry
+```
+
+Run `batesian scan --rule-ids mcp-fetch-robots-redirect-001 --mcp-invoke-tool fetch`
+with that config. Batesian checks the robots policy, marker, and redirect
+directly without target credentials or following the redirect. It then calls
+only a listed `fetch` tool declared read-only. A finding requires an explicit
+robots denial for the private URL and the marker returned through the redirect.
+A denial for the redirect is clean only when it identifies the private URL;
+other errors are not tested. Findings omit the origin, paths, marker, and
+response text.
+
+This tests the [Fetch redirect advisory](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3jqg-r5pp-rmp2)
+on an owned, same-origin fixture. It does not test cross-origin redirects,
+authentication, or private-address filtering. Tool annotations are server
+claims, so approve only a Fetch deployment you trust. The reference Fetch
+server runs over stdio by default; Batesian needs it exposed on a supported
+HTTP wire.
