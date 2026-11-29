@@ -58,6 +58,22 @@ func withHTTPJSONInterface(ctx context.Context, iface httpJSONInterface) context
 	})
 }
 
+func withJSONRPCInterface(ctx context.Context, base string, tenant *string) context.Context {
+	routes, ok := ctx.Value(tenantRoutesKey{}).(*tenantRoutes)
+	if !ok {
+		return ctx
+	}
+	return attack.WithRequestAugmenter(ctx, func(method, requestURL string, headers map[string]string, body interface{}) (map[string]string, interface{}) {
+		if isA2AV1(headers) && method == http.MethodPost && requestURL == base && isJSONRPCRequest(body) {
+			if tenant != nil {
+				return nil, withJSONRPCTenant(body, *tenant)
+			}
+			return nil, body
+		}
+		return routes.augment(method, requestURL, headers, body)
+	})
+}
+
 func augmentHTTPJSONTenant(method string, body interface{}, tenant *string) (map[string]string, interface{}) {
 	if tenant == nil {
 		return nil, body

@@ -390,7 +390,9 @@ The rule tests JSON-RPC and advertised HTTP+JSON `POST /message:send` and
 `GET /tasks/{id}` routes, with `/v1` prefixes for v0.3. When a v1 interface
 advertises `tenant`, both principals need distinct routes at the same URL that
 match their configured labels. A missing or ambiguous match is not tested. REST
-reads request up to ten history messages. JSON-RPC tasks can feed chained rules;
+and JSON-RPC reads use the task owner's advertised tenant route, including
+cross-principal and anonymous controls. REST reads request up to ten history
+messages. JSON-RPC tasks can feed chained rules;
 REST tasks are tested separately for same-binding reads.
 When a card advertises v1.0 and v0.3 JSON-RPC at the same unscoped URL, a
 version-specific finding also requires the owner to read the same marked task

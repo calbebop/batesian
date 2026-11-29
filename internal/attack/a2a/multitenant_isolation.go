@@ -81,9 +81,13 @@ func (e *MultiTenantIsolationExecutor) ExecuteChained(ctx context.Context, targe
 
 func (e *MultiTenantIsolationExecutor) probeJSONRPC(ctx context.Context, endpoint string, vars attack.Vars,
 	bb *attack.Blackboard, a, b attack.Principal, clientA, clientB, unauthClient *attack.HTTPClient) ([]attack.Finding, error) {
+	ctxA, ctxB, err := tenantJSONRPCContexts(ctx, clientA, vars.BaseURL, endpoint, a.Tenant, b.Tenant)
+	if err != nil {
+		return nil, err
+	}
 	// Each principal creates a task with unique content.
-	taskA, ctxA, okA, obsA := e.createTask(ctx, clientA, endpoint, a, vars.RandID)
-	taskB, ctxB, okB, obsB := e.createTask(ctx, clientB, endpoint, b, vars.RandID)
+	taskA, contextA, okA, obsA := e.createTask(ctxA, clientA, endpoint, a, vars.RandID)
+	taskB, contextB, okB, obsB := e.createTask(ctxB, clientB, endpoint, b, vars.RandID)
 	if !okA || !okB {
 		// Both tasks are required for the comparison.
 		obs := obsA
@@ -96,18 +100,44 @@ func (e *MultiTenantIsolationExecutor) probeJSONRPC(ctx context.Context, endpoin
 	setupErr := errors.Join(obsA.partialErr(), obsB.partialErr())
 	bb.Publish(attack.Artifact{Kind: attack.ArtifactToken, Value: a.Token, Principal: a.Name, Producer: e.rule.ID})
 	bb.Publish(attack.Artifact{Kind: attack.ArtifactToken, Value: b.Token, Principal: b.Name, Producer: e.rule.ID})
-	bb.Publish(attack.Artifact{Kind: attack.ArtifactTaskID, Value: taskA, Principal: a.Name, Producer: e.rule.ID, Meta: map[string]string{"contextId": ctxA}})
-	bb.Publish(attack.Artifact{Kind: attack.ArtifactTaskID, Value: taskB, Principal: b.Name, Producer: e.rule.ID, Meta: map[string]string{"contextId": ctxB}})
+	bb.Publish(attack.Artifact{Kind: attack.ArtifactTaskID, Value: taskA, Principal: a.Name, Producer: e.rule.ID, Meta: map[string]string{"contextId": contextA}})
+	bb.Publish(attack.Artifact{Kind: attack.ArtifactTaskID, Value: taskB, Principal: b.Name, Producer: e.rule.ID, Meta: map[string]string{"contextId": contextB}})
 
 	markerA := "batesian mt probe " + a.Name + " " + vars.RandID
 	markerB := "batesian mt probe " + b.Name + " " + vars.RandID
 	dualVersion := advertisesDualJSONRPCVersions(ctx, unauthClient, vars.BaseURL, endpoint)
 	read := func(c *attack.HTTPClient, headers map[string]string, taskID, marker, phase string) tenantRead {
-		return e.readTask(ctx, c, endpoint, headers, taskID, marker, vars.RandID, phase)
+		requestCtx := ctxA
+		if taskID == taskB {
+			requestCtx = ctxB
+		}
+		return e.readTask(requestCtx, c, endpoint, headers, taskID, marker, vars.RandID, phase)
 	}
 	findings, readErr := e.compareTaskReads(endpoint, "jsonrpc", taskA, taskB, markerA, markerB, a, b,
 		clientA, clientB, unauthClient, dualVersion, read)
 	return findings, errors.Join(setupErr, readErr)
+}
+
+func tenantJSONRPCContexts(ctx context.Context, client *attack.HTTPClient, baseURL, endpoint, owner, reader string) (context.Context, context.Context, error) {
+	card, found := fetchDiscoveryCard(ctx, client, baseURL)
+	if !found {
+		return ctx, ctx, nil
+	}
+	var routes advertisedTenantSet
+	for _, iface := range jsonRPCInterfaces(card) {
+		if iface.ProtocolVersion == "1.0" && pinToTargetOrigin(iface.URL, baseURL) == endpoint {
+			routes.add(iface.Tenant)
+		}
+	}
+	if !routes.invalid && len(routes.tenants) == 0 {
+		return ctx, ctx, nil
+	}
+	if !routes.scopedFor(owner, reader) {
+		return nil, nil, fmt.Errorf("%w: JSON-RPC interface at %s has no distinct advertised routes for both tenants",
+			attack.ErrInconclusive, endpoint)
+	}
+	ownerRoute, readerRoute := owner, reader
+	return withJSONRPCInterface(ctx, endpoint, &ownerRoute), withJSONRPCInterface(ctx, endpoint, &readerRoute), nil
 }
 
 func (e *MultiTenantIsolationExecutor) compareTaskReads(endpoint, binding, taskA, taskB, markerA, markerB string,

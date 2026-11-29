@@ -109,9 +109,9 @@ func (e *MultiTenantIsolationExecutor) probeRESTRoute(ctxA, ctxB context.Context
 		return nil, fmt.Errorf("%w: two principals received the same REST task ID", attack.ErrInconclusive), false
 	}
 	tasksURL := endpoint.AppendPath(base, route.taskPath)
-	read := func(client *attack.HTTPClient, headers map[string]string, taskID, marker, phase string) tenantRead {
+	read := func(client *attack.HTTPClient, headers map[string]string, taskID, marker, _ string) tenantRead {
 		requestCtx := ctxA
-		if client == clientB || phase == "anon-b" {
+		if taskID == tasks[1] {
 			requestCtx = ctxB
 		}
 		readURL := endpoint.AppendPath(tasksURL, "/"+url.PathEscape(taskID))
