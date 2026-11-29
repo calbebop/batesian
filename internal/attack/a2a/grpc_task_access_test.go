@@ -30,6 +30,7 @@ type grpcTaskFixture struct {
 	tasks                     map[a2a.TaskID]*a2a.Task
 	mode                      string
 	scoped                    bool
+	routed                    bool
 	calls                     int
 	listCalls, subscribeCalls int
 }
@@ -42,7 +43,7 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 	if who == "" || f.mode == "reader-invalid" && who == "B" {
 		return nil, a2a.ErrUnauthenticated
 	}
-	if req == nil || req.Tenant != f.routeTenant() || req.Message == nil || len(req.Message.Parts) == 0 {
+	if req == nil || !f.validTenant(req.Tenant, who) || req.Message == nil || len(req.Message.Parts) == 0 {
 		return nil, a2a.ErrInvalidParams
 	}
 	task := a2a.NewSubmittedTask(req.Message, req.Message)
@@ -53,7 +54,7 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 }
 
 func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Task, error) {
-	if req == nil || req.Tenant != f.routeTenant() {
+	if req == nil {
 		return nil, a2a.ErrInvalidParams
 	}
 	who := grpcFixturePrincipal(ctx)
@@ -70,6 +71,9 @@ func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) 
 	owner := "A"
 	if strings.Contains(task.History[0].Parts[0].Text(), "reader") {
 		owner = "B"
+	}
+	if !f.validTenant(req.Tenant, owner) {
+		return nil, a2a.ErrInvalidParams
 	}
 	publicTask := f.mode == "public" || strings.HasPrefix(f.mode, "reader-public") && owner == "B"
 	if who == "" && !publicTask {
@@ -93,7 +97,7 @@ func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) 
 }
 
 func (f *grpcTaskFixture) ListTasks(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
-	if req == nil || req.Tenant != f.routeTenant() {
+	if req == nil || !f.validListTenant(req.Tenant) {
 		return nil, a2a.ErrInvalidParams
 	}
 	f.mu.Lock()
@@ -125,6 +129,9 @@ func (f *grpcTaskFixture) ListTasks(ctx context.Context, req *a2a.ListTasksReque
 		if strings.Contains(task.History[0].Parts[0].Text(), "reader") {
 			owner = "B"
 		}
+		if f.routed && req.Tenant != owner {
+			continue
+		}
 		visible := who == owner || f.mode == "list-public" || f.mode == "list-anon-id-only" && who == "" ||
 			who == "B" && owner == "A" && (f.mode == "list-leak" || f.mode == "list-page-two" ||
 				f.mode == "list-no-marker" || f.mode == "list-wrong-id" || f.mode == "list-anon-id-only")
@@ -150,7 +157,7 @@ func (f *grpcTaskFixture) ListTasks(ctx context.Context, req *a2a.ListTasksReque
 
 func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
-		if req == nil || req.Tenant != f.routeTenant() {
+		if req == nil {
 			yield(nil, a2a.ErrInvalidParams)
 			return
 		}
@@ -175,6 +182,10 @@ func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.Subscrib
 		owner := "A"
 		if strings.Contains(task.History[0].Parts[0].Text(), "reader") {
 			owner = "B"
+		}
+		if !f.validTenant(req.Tenant, owner) {
+			yield(nil, a2a.ErrInvalidParams)
+			return
 		}
 		if who == "" && f.mode != "subscribe-public" {
 			yield(nil, a2a.ErrUnauthenticated)
@@ -212,6 +223,20 @@ func (f *grpcTaskFixture) routeTenant() string {
 	return ""
 }
 
+func (f *grpcTaskFixture) validTenant(tenant, owner string) bool {
+	if f.routed {
+		return tenant == owner
+	}
+	return tenant == f.routeTenant()
+}
+
+func (f *grpcTaskFixture) validListTenant(tenant string) bool {
+	if f.routed {
+		return tenant == "A" || tenant == "B"
+	}
+	return tenant == f.routeTenant()
+}
+
 func grpcFixturePrincipal(ctx context.Context) string {
 	md, _ := metadata.FromIncomingContext(ctx)
 	if versions := md.Get("a2a-version"); len(versions) != 1 || versions[0] != "1.0" {
@@ -240,8 +265,9 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 	if err != nil {
 		t.Fatal(err)
 	}
-	behavior := strings.TrimPrefix(mode, "scoped-")
-	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), mode: behavior, scoped: behavior != mode}
+	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
+	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), mode: behavior,
+		scoped: strings.HasPrefix(mode, "scoped-"), routed: strings.HasPrefix(mode, "routed-")}
 	var serverOptions []grpc.ServerOption
 	if strings.HasPrefix(mode, "tls-") {
 		certServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -281,7 +307,24 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		if fixture.scoped {
 			iface["tenant"] = fixture.routeTenant()
 		}
+		if fixture.routed {
+			iface["tenant"] = "A"
+		}
 		interfaces := []any{iface}
+		if fixture.routed && mode != "routed-missing" {
+			other := "B"
+			if mode == "routed-unmatched" {
+				other = "C"
+			}
+			interfaces = append(interfaces, map[string]string{
+				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": other,
+			})
+		}
+		if mode == "routed-mixed" {
+			interfaces = append(interfaces, map[string]string{
+				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address,
+			})
+		}
 		if mode == "mixed-tenants" {
 			interfaces = append(interfaces, map[string]string{
 				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": "A",
@@ -294,6 +337,11 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		}
 		if mode == "scoped-empty" {
 			iface["tenant"] = ""
+		}
+		if mode == "routed-empty" {
+			interfaces = append(interfaces, map[string]string{
+				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": "",
+			})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -338,9 +386,21 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"scoped-ambiguous", 0, true},
 		{"scoped-empty", 0, true},
 		{"scoped-protected", 0, true},
-		{"scoped-vulnerable", 2, false},
-		{"scoped-list-leak", 1, false},
-		{"scoped-subscribe-leak", 2, true},
+		{"scoped-vulnerable", 0, true},
+		{"scoped-list-leak", 0, true},
+		{"scoped-subscribe-leak", 0, true},
+		{"routed-missing", 0, true},
+		{"routed-unmatched", 0, true},
+		{"routed-mixed", 0, true},
+		{"routed-empty", 0, true},
+		{"routed-protected", 0, true},
+		{"routed-vulnerable", 2, false},
+		{"routed-reader-to-owner", 1, true},
+		{"routed-owner-to-reader", 1, true},
+		{"routed-list-protected", 0, false},
+		{"routed-list-leak", 1, false},
+		{"routed-subscribe-protected", 0, true},
+		{"routed-subscribe-leak", 2, true},
 		{"list-protected", 0, false},
 		{"list-leak", 1, false},
 		{"list-anon-id-only", 1, false},
@@ -360,7 +420,7 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"subscribe-timeout", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			behavior := strings.TrimPrefix(tc.mode, "scoped-")
+			behavior := strings.TrimPrefix(strings.TrimPrefix(tc.mode, "scoped-"), "routed-")
 			target, grpcTarget, fixture, _ := newGRPCTaskFixture(t, tc.mode)
 			principals := []attack.Principal{
 				{Name: "owner", Tenant: "A", Token: "token-a"},
@@ -388,7 +448,7 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 					baselineKeys[finding.FingerprintKey] = true
 				}
 			}
-			if (tc.mode == "reader-to-owner" || tc.mode == "owner-to-reader") && !baselineKeys[findings[0].FingerprintKey] {
+			if (behavior == "reader-to-owner" || behavior == "owner-to-reader") && !baselineKeys[findings[0].FingerprintKey] {
 				t.Fatalf("remaining direction changed identity: %+v", findings[0])
 			}
 			if tc.mode == "protected" && (err == nil || !strings.Contains(err.Error(), "ListTasks is unavailable")) {
@@ -420,10 +480,10 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 					t.Fatalf("finding lacked controls: %+v", finding)
 				}
 			}
-			if tc.mode == "owner-to-reader" && !strings.Contains(findings[0].Evidence, "owner: reader (tenant B)") {
+			if behavior == "owner-to-reader" && !strings.Contains(findings[0].Evidence, "owner: reader (tenant B)") {
 				t.Fatalf("reverse-direction finding missing: %+v", findings[0])
 			}
-			if tc.mode == "reader-to-owner" && !strings.Contains(findings[0].Evidence, "owner: owner (tenant A)") {
+			if behavior == "reader-to-owner" && !strings.Contains(findings[0].Evidence, "owner: owner (tenant A)") {
 				t.Fatalf("forward-direction finding missing: %+v", findings[0])
 			}
 			if tc.mode == "reader-public-forward-leak" && !strings.Contains(findings[0].Evidence, "owner: owner (tenant A)") {
@@ -431,7 +491,9 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 			}
 			if tc.mode == "card-mismatch" || tc.mode == "card-scheme-mismatch" ||
 				tc.mode == "card-path" || tc.mode == "mixed-tenants" ||
-				tc.mode == "scoped-ambiguous" || tc.mode == "scoped-empty" {
+				strings.HasPrefix(tc.mode, "scoped-") ||
+				tc.mode == "routed-missing" || tc.mode == "routed-unmatched" ||
+				tc.mode == "routed-mixed" || tc.mode == "routed-empty" {
 				fixture.mu.Lock()
 				calls := fixture.calls
 				fixture.mu.Unlock()

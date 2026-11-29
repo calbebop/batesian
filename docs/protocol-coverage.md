@@ -13,7 +13,7 @@ is present.
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Current [A2A Python SDK 1.x](https://github.com/a2aproject/a2a-python/releases) | Card discovery; JSON-RPC `SendMessage`/`GetTask`; HTTP+JSON `message:send`/`tasks/{id}`; confirmed `a2a-session-smuggle-001` on JSON-RPC | The SDK target is not a secured deployment. The rule check is on JSON-RPC only. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled dual-binding tenant fixture | `a2a-multitenant-isolation-001` reads owner-created tasks across advertised JSON-RPC and HTTP+JSON in both directions, including matching tenant-scoped pairs, with protected, public, and malformed controls. | The fixture exercises the authorization oracle, not an official SDK deployment. Mismatched or ambiguous tenant routing is not tested. |
 | [A2A 1.0.1 versioning](https://a2a-protocol.org/v1.0.1/specification/#36-versioning) | Dual-version JSON-RPC tenant fixture | `a2a-multitenant-isolation-001` attributes a version-specific breach only when a card advertises v1.0 and v0.3 at the same unscoped URL, the owner reads the marked task on both versions, v1.0 denies the other principal, and v0.3 grants that principal while denying anonymous access. | This is a task authorization comparison, not a general protocol downgrade or client fallback check. |
-| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, unsupported, and tenant-scoped task controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial `SubscribeToTask` events when streaming is advertised. No v0.3 gRPC or ambiguous tenant routes. |
+| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, unsupported, and distinct tenant-route controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial `SubscribeToTask` events when streaming is advertised. No v0.3 gRPC, missing principal routes, or mixed scoped and unscoped routes. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled vulnerable and bound push fixtures | JSON-RPC and HTTP+JSON subscription scope controls | These fixtures implement only the routes needed by the rule. |
 | [A2A 0.3.0](https://a2a-protocol.org/v0.3.0/specification/) | Bundled JSON-RPC fixtures and Go test servers | Legacy method names, card shapes, and security rule controls in Go tests | There is no current official 0.3 SDK target in CI. |
 | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Current [MCP Python SDK 2.x](https://github.com/modelcontextprotocol/python-sdk/releases) | `server/discover`, initialization compatibility, session opening, and a clean two-principal cache-scope scan on PRs and weekly | The SDK server returns the same data to both test principals; the vulnerable cache-scope control is a Go fixture. |
@@ -51,10 +51,10 @@ only the first event of an advertised task subscription.
 
 Other A2A rules still use JSON-RPC and HTTP+JSON. gRPC task access is not broad
 transport parity: v0.3, streaming beyond the first subscription event, push,
-ambiguous tenant routes, and path-based gRPC proxies remain untested. The TCK
-validates protocol behavior but does not
-establish a security finding. A gRPC-only card must not make HTTP rules look
-clean when their bindings are unavailable.
+missing or ambiguous tenant routes, and path-based gRPC proxies remain untested.
+The TCK validates protocol behavior but does not establish a security finding.
+A gRPC-only card must not make HTTP rules look clean when their bindings are
+unavailable.
 
 ## Modern MCP state and cache checks
 
