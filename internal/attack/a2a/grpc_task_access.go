@@ -81,7 +81,8 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 		return nil, nil
 	}
 	card, ok := grpcDiscoveryCard(ctx, principalClient(opts, vars, owner), vars.BaseURL, owner.Headers)
-	if !ok || !grpcCardMatches(card, grpcTarget) {
+	tenant, matched := grpcCardTenant(card, grpcTarget)
+	if !ok || !matched {
 		return nil, fmt.Errorf("%w: no unambiguous advertised A2A v1.0 gRPC interface matches %s",
 			attack.ErrInconclusive, grpcTarget.Address)
 	}
@@ -100,19 +101,19 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 	client := a2apb.NewA2AServiceClient(conn)
 	ownerMarker := "batesian grpc owner " + vars.RandID
 	readerMarker := "batesian grpc reader " + vars.RandID
-	ownerTask, err := grpcCreateTask(ctx, client, requestTimeout, ownerHeaders, ownerMarker, vars.RandID+"-owner")
+	ownerTask, err := grpcCreateTask(ctx, client, requestTimeout, ownerHeaders, tenant, ownerMarker, vars.RandID+"-owner")
 	if err != nil {
 		return nil, err
 	}
-	readerTask, err := grpcCreateTask(ctx, client, requestTimeout, readerHeaders, readerMarker, vars.RandID+"-reader")
+	readerTask, err := grpcCreateTask(ctx, client, requestTimeout, readerHeaders, tenant, readerMarker, vars.RandID+"-reader")
 	if err != nil {
 		return nil, err
 	}
 	if ownerTask == readerTask {
 		return nil, fmt.Errorf("%w: both principals received the same gRPC task ID", attack.ErrInconclusive)
 	}
-	ownerRead := grpcReadTask(ctx, client, requestTimeout, ownerHeaders, ownerTask, ownerMarker)
-	readerRead := grpcReadTask(ctx, client, requestTimeout, readerHeaders, readerTask, readerMarker)
+	ownerRead := grpcReadTask(ctx, client, requestTimeout, ownerHeaders, tenant, ownerTask, ownerMarker)
+	readerRead := grpcReadTask(ctx, client, requestTimeout, readerHeaders, tenant, readerTask, readerMarker)
 	if ownerRead.location == "" || readerRead.location == "" {
 		return nil, fmt.Errorf("%w: the task owner or second principal could not read its own gRPC probe text",
 			attack.ErrInconclusive)
@@ -127,7 +128,7 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 		{owner, reader, ownerHeaders, readerHeaders, ownerTask, ownerMarker},
 		{reader, owner, readerHeaders, ownerHeaders, readerTask, readerMarker},
 	} {
-		anonymous := grpcReadTask(ctx, client, requestTimeout, nil, direction.taskID, direction.marker)
+		anonymous := grpcReadTask(ctx, client, requestTimeout, nil, tenant, direction.taskID, direction.marker)
 		if anonymous.location != "" {
 			incomplete = errors.Join(incomplete, fmt.Errorf("%w: %s's gRPC task is publicly readable; tenant attribution is not established",
 				attack.ErrInconclusive, direction.owner.Name))
@@ -138,7 +139,7 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 				attack.ErrInconclusive, direction.owner.Name))
 			continue
 		}
-		cross := grpcReadTask(ctx, client, requestTimeout, direction.readerHeaders, direction.taskID, direction.marker)
+		cross := grpcReadTask(ctx, client, requestTimeout, direction.readerHeaders, tenant, direction.taskID, direction.marker)
 		if cross.location != "" {
 			findings = append(findings, e.finding(opts.A2AGRPCTarget, direction.owner, direction.reader, cross))
 			continue
@@ -148,12 +149,12 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 				attack.ErrInconclusive, direction.reader.Name, direction.owner.Name))
 			continue
 		}
-		listFindings, listErr := e.checkGRPCListScope(ctx, client, requestTimeout, opts.A2AGRPCTarget,
+		listFindings, listErr := e.checkGRPCListScope(ctx, client, requestTimeout, opts.A2AGRPCTarget, tenant,
 			direction.owner, direction.reader, direction.ownerHeaders, direction.readerHeaders, direction.taskID, direction.marker, opts.ExpectedDenials)
 		findings = append(findings, listFindings...)
 		incomplete = errors.Join(incomplete, listErr)
 		if card.Capabilities.Streaming {
-			streamFindings, streamErr := e.checkGRPCSubscribeScope(ctx, client, requestTimeout, opts.A2AGRPCTarget,
+			streamFindings, streamErr := e.checkGRPCSubscribeScope(ctx, client, requestTimeout, opts.A2AGRPCTarget, tenant,
 				direction.owner, direction.reader, direction.ownerHeaders, direction.readerHeaders, direction.taskID, direction.marker)
 			findings = append(findings, streamFindings...)
 			incomplete = errors.Join(incomplete, streamErr)
@@ -183,8 +184,9 @@ func grpcDiscoveryCard(ctx context.Context, client *attack.HTTPClient, base stri
 	return a2aDiscoveryCard{}, false
 }
 
-func grpcCardMatches(card a2aDiscoveryCard, target attack.A2AGRPCTarget) bool {
-	matched, scoped := false, false
+func grpcCardTenant(card a2aDiscoveryCard, target attack.A2AGRPCTarget) (string, bool) {
+	var selected *string
+	matched := false
 	for _, iface := range card.SupportedInterfaces {
 		if !strings.EqualFold(iface.ProtocolBinding, "GRPC") || iface.ProtocolVersion != "1.0" {
 			continue
@@ -194,13 +196,21 @@ func grpcCardMatches(card a2aDiscoveryCard, target attack.A2AGRPCTarget) bool {
 			((scheme == "https" || scheme == "grpcs") != target.Secure) {
 			continue
 		}
-		if iface.Tenant != nil {
-			scoped = true
-		} else {
-			matched = true
+		if !matched {
+			selected, matched = iface.Tenant, true
+			continue
+		}
+		if !sameAdvertisedTenant(selected, iface.Tenant) {
+			return "", false
 		}
 	}
-	return matched && !scoped
+	if !matched || selected != nil && *selected == "" {
+		return "", false
+	}
+	if selected != nil {
+		return *selected, true
+	}
+	return "", true
 }
 
 func grpcCardAddress(raw string) (string, string) {
@@ -263,7 +273,7 @@ func grpcCallContext(ctx context.Context, headers map[string]string) (context.Co
 }
 
 func grpcCreateTask(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,
-	headers map[string]string, marker, messageID string) (string, error) {
+	headers map[string]string, tenant, marker, messageID string) (string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	callCtx, err := grpcCallContext(callCtx, headers)
@@ -271,6 +281,7 @@ func grpcCreateTask(ctx context.Context, client a2apb.A2AServiceClient, timeout 
 		return "", fmt.Errorf("%w: %v", attack.ErrInconclusive, err)
 	}
 	resp, err := client.SendMessage(callCtx, &a2apb.SendMessageRequest{
+		Tenant: tenant,
 		Message: &a2apb.Message{MessageId: messageID, Role: a2apb.Role_ROLE_USER,
 			Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: marker}}}},
 		Configuration: &a2apb.SendMessageConfiguration{ReturnImmediately: true},
@@ -283,7 +294,7 @@ func grpcCreateTask(ctx context.Context, client a2apb.A2AServiceClient, timeout 
 }
 
 func grpcReadTask(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,
-	headers map[string]string, taskID, marker string) tenantRead {
+	headers map[string]string, tenant, taskID, marker string) tenantRead {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	callCtx, err := grpcCallContext(callCtx, headers)
@@ -291,7 +302,7 @@ func grpcReadTask(ctx context.Context, client a2apb.A2AServiceClient, timeout ti
 		return tenantRead{unknown: true}
 	}
 	historyLength := int32(10)
-	task, err := client.GetTask(callCtx, &a2apb.GetTaskRequest{Id: taskID, HistoryLength: &historyLength})
+	task, err := client.GetTask(callCtx, &a2apb.GetTaskRequest{Tenant: tenant, Id: taskID, HistoryLength: &historyLength})
 	if err != nil {
 		switch status.Code(err) {
 		case codes.Unauthenticated, codes.PermissionDenied, codes.NotFound:
