@@ -229,7 +229,7 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 				id := strings.TrimPrefix(r.URL.Path, "/agent/tasks/")
 				who := tenantOf(r)
 				queryTenant := r.URL.Query().Get("tenant")
-				if queryTenant == "" || who != "" && queryTenant != who {
+				if queryTenant == "" || queryTenant != strings.TrimPrefix(id, "task-") {
 					mu.Lock()
 					badRoute = true
 					mu.Unlock()

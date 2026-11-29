@@ -55,6 +55,14 @@ func tenantServerWithCard(mode, cardMode string) *httptest.Server {
 				interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/legacy", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"})
 			case "scoped":
 				interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "0.3", "tenant": "A"})
+			case "dual-scoped", "single-scoped", "mixed-scoped":
+				interfaces[0]["tenant"] = "A"
+				if cardMode != "single-scoped" {
+					interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0", "tenant": "B"})
+				}
+				if cardMode == "mixed-scoped" {
+					interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
+				}
 			}
 			writeJSON(w, map[string]any{"name": "Tenant agent", "supportedInterfaces": interfaces})
 			return
@@ -68,6 +76,16 @@ func tenantServerWithCard(mode, cardMode string) *httptest.Server {
 		id := req["id"]
 		params, _ := req["params"].(map[string]interface{})
 		tenant := tenantOf(r)
+		if cardMode == "dual-scoped" || cardMode == "single-scoped" || cardMode == "mixed-scoped" {
+			if method == "message/send" || method == "tasks/get" {
+				rpcErr(w, id, -32601, "Method not found")
+				return
+			}
+			if method == "SendMessage" && params["tenant"] != tenant {
+				rpcErr(w, id, -32001, "Tenant not found")
+				return
+			}
+		}
 		if strings.HasPrefix(mode, "version-") {
 			if method == "GetTask" || method == "SendMessage" {
 				if r.Header.Get("A2A-Version") != "1.0" {
@@ -113,6 +131,10 @@ func tenantServerWithCard(mode, cardMode string) *httptest.Server {
 			own := owner[taskID]
 			text := probeText[taskID]
 			mu.Unlock()
+			if (cardMode == "dual-scoped" || cardMode == "single-scoped" || cardMode == "mixed-scoped") && params["tenant"] != own {
+				rpcErr(w, id, -32001, "Tenant not found")
+				return
+			}
 			if own == "" {
 				rpcErr(w, id, -32001, "Task not found")
 				return
@@ -314,6 +336,30 @@ func TestMultiTenantDistinctTaskIDsRequired(t *testing.T) {
 	if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
 		!strings.Contains(err.Error(), "same task ID") {
 		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+}
+
+func TestMultiTenantSharedJSONRPCTenantURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, cardMode string
+		findings             int
+		inconclusive         bool
+	}{
+		{"protected", "secure", "dual-scoped", 0, false},
+		{"vulnerable", "vulnerable", "dual-scoped", 2, false},
+		{"single route", "vulnerable", "single-scoped", 0, true},
+		{"mixed routes", "vulnerable", "mixed-scoped", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := tenantServerWithCard(tc.mode, tc.cardMode)
+			defer server.Close()
+			findings, err := a2a.NewMultiTenantIsolationExecutor(testRuleCtx()).Execute(t.Context(), server.URL,
+				mtOpts(tenantPrincipals()...))
+			if len(findings) != tc.findings || errors.Is(err, attack.ErrInconclusive) != tc.inconclusive {
+				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			assertUniqueFindingIdentities(t, findings)
+		})
 	}
 }
 
