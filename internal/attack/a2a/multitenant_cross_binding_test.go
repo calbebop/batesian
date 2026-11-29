@@ -16,8 +16,9 @@ import (
 
 func crossBindingServer(mode string) *httptest.Server {
 	type task struct{ owner, source, marker string }
-	behavior := strings.TrimPrefix(mode, "scoped-")
-	scoped := behavior != mode
+	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
+	scoped := strings.HasPrefix(mode, "scoped-")
+	routed := strings.HasPrefix(mode, "routed-")
 	if behavior == "mismatched" || strings.HasPrefix(behavior, "ambiguous-") {
 		behavior = "rest-leak"
 	}
@@ -48,6 +49,22 @@ func crossBindingServer(mode string) *httptest.Server {
 				rpcInterface["tenant"] = "scope-a"
 				restInterface["tenant"] = "scope-a"
 			}
+			if routed {
+				rpcInterface["tenant"] = "A"
+				restInterface["tenant"] = "A"
+				if mode != "routed-missing-rpc" {
+					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0", "tenant": "B"})
+				}
+				if mode != "routed-missing-rest" {
+					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": "B"})
+				}
+				if mode == "routed-mixed-rpc" {
+					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
+				}
+				if mode == "routed-mixed-rest" {
+					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
+				}
+			}
 			if mode == "scoped-mismatched" {
 				restInterface["tenant"] = "scope-b"
 			}
@@ -71,8 +88,8 @@ func crossBindingServer(mode string) *httptest.Server {
 			request := readBody(r)
 			method, _ := request["method"].(string)
 			id := request["id"]
+			params, _ := request["params"].(map[string]any)
 			if scoped {
-				params, _ := request["params"].(map[string]any)
 				if params["tenant"] != "scope-a" {
 					rpcErr(w, id, -32001, "Tenant not found")
 					return
@@ -85,12 +102,19 @@ func crossBindingServer(mode string) *httptest.Server {
 					rpcErr(w, id, -32600, "authentication required")
 					return
 				}
+				if routed && params["tenant"] != who {
+					rpcErr(w, id, -32001, "Tenant not found")
+					return
+				}
 				taskID := create(who, "rpc", rpcMessageText(request))
 				taskResult(w, id, taskID, "ctx-"+who)
 			case "GetTask":
-				params, _ := request["params"].(map[string]any)
 				taskID, _ := params["id"].(string)
 				value, ok := lookup(taskID)
+				if routed && (!ok || params["tenant"] != value.owner) {
+					rpcErr(w, id, -32001, "Tenant not found")
+					return
+				}
 				if ok && who == "B" && who != value.owner && value.source == "rpc" && behavior == "wrong-source-denial-id" {
 					rpcErr(w, "other-request", -32001, "Task not found")
 					return
@@ -140,7 +164,7 @@ func crossBindingServer(mode string) *httptest.Server {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if scoped && request.Tenant != "scope-a" {
+			if scoped && request.Tenant != "scope-a" || routed && request.Tenant != who {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -153,12 +177,17 @@ func crossBindingServer(mode string) *httptest.Server {
 			return
 		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/tasks/") {
-			if scoped && r.URL.Query().Get("tenant") != "scope-a" {
+			queryTenant := r.URL.Query().Get("tenant")
+			if scoped && queryTenant != "scope-a" {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			taskID := strings.TrimPrefix(r.URL.Path, "/rest/tasks/")
 			value, ok := lookup(taskID)
+			if routed && (!ok || queryTenant != value.owner) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			if !ok || who == "" && behavior != "public-rest" || who != "" && who != value.owner &&
 				(value.source == "rest" || behavior != "rest-leak" && behavior != "both-leak" &&
 					behavior != "public-rest" && behavior != "rest-leak-redacted-owner" &&
@@ -211,11 +240,19 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"tenant-scoped-card", 0, true},
 		{"mixed-rpc-tenants", 0, true},
 		{"scoped-secure", 0, true},
-		{"scoped-rest-leak", 1, true},
-		{"scoped-rpc-leak", 1, true},
+		{"scoped-rest-leak", 0, true},
+		{"scoped-rpc-leak", 0, true},
 		{"scoped-mismatched", 0, true},
 		{"scoped-ambiguous-rpc", 0, true},
 		{"scoped-ambiguous-rest", 0, true},
+		{"routed-secure", 0, true},
+		{"routed-rest-leak", 1, true},
+		{"routed-rpc-leak", 1, true},
+		{"routed-both-leak", 2, true},
+		{"routed-missing-rpc", 0, true},
+		{"routed-missing-rest", 0, true},
+		{"routed-mixed-rpc", 0, true},
+		{"routed-mixed-rest", 0, true},
 		{"unsupported-rest", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {

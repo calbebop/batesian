@@ -22,81 +22,60 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 	if len(restInterfaces) == 0 {
 		return nil, nil
 	}
-	var rpcURL string
-	var rpcTenant *string
-	var rest httpJSONInterface
-	for _, iface := range rpcInterfaces {
-		if iface.ProtocolVersion != "1.0" {
-			continue
-		}
-		candidateURL := pinToTargetOrigin(iface.URL, vars.BaseURL)
-		if sharedJSONRPCTenants(rpcInterfaces, candidateURL, vars.BaseURL) {
-			continue
-		}
-		for _, candidate := range restInterfaces {
-			if candidate.version == "1.0" && sameAdvertisedTenant(iface.Tenant, candidate.tenant) &&
-				!sharedHTTPJSONTenants(restInterfaces, candidate.base) {
-				rpcURL, rpcTenant, rest = candidateURL, iface.Tenant, candidate
-				break
-			}
-		}
-		if rpcURL != "" {
-			break
-		}
-	}
-	if rpcURL == "" || rest.base == "" {
-		return nil, fmt.Errorf("%w: advertised JSON-RPC and HTTP+JSON interfaces have no unambiguous v1.0 pair with matching tenant routing",
+	routes, matched := crossBindingRoutes(rpcInterfaces, restInterfaces, vars.BaseURL, owner.Tenant, reader.Tenant)
+	if !matched {
+		return nil, fmt.Errorf("%w: advertised JSON-RPC and HTTP+JSON interfaces have no v1.0 pair with matching routes for both tenants",
 			attack.ErrInconclusive)
 	}
+	rpcURL, restBase := routes.rpcURL, routes.restBase
 	if !principalCredentialPresent(ownerClient, rpcURL, owner.Headers) ||
-		!principalCredentialPresent(ownerClient, rest.base, owner.Headers) ||
+		!principalCredentialPresent(ownerClient, restBase, owner.Headers) ||
 		!principalCredentialPresent(readerClient, rpcURL, reader.Headers) ||
-		!principalCredentialPresent(readerClient, rest.base, reader.Headers) {
+		!principalCredentialPresent(readerClient, restBase, reader.Headers) {
 		return nil, fmt.Errorf("%w: both principals need credentials on both advertised bindings", attack.ErrInconclusive)
 	}
 
-	rpcCtx := withTenantRouting(ctx)
-	registerTenantRoute(rpcCtx, rpcURL, "JSONRPC", rpcTenant)
-	restCtx := withHTTPJSONInterface(rpcCtx, rest)
-	type readFunc func(*attack.HTTPClient, attack.Principal, string, string, string) tenantRead
-	rpcRead := func(client *attack.HTTPClient, principal attack.Principal, taskID, marker, phase string) tenantRead {
-		return readCrossRPC(rpcCtx, client, rpcURL, principal.Headers, taskID, marker, vars.RandID+"-"+phase)
+	ownerCtx := crossBindingContext(ctx, routes, routes.ownerTenant)
+	readerCtx := crossBindingContext(ctx, routes, routes.readerTenant)
+	type readFunc func(context.Context, *attack.HTTPClient, attack.Principal, string, string, string) tenantRead
+	rpcRead := func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, taskID, marker, phase string) tenantRead {
+		return readCrossRPC(callCtx, client, rpcURL, principal.Headers, taskID, marker, vars.RandID+"-"+phase)
 	}
-	restRead := func(client *attack.HTTPClient, principal attack.Principal, taskID, marker, _ string) tenantRead {
-		return readCrossREST(restCtx, client, rest.base, principal.Headers, taskID, marker)
+	restRead := func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, taskID, marker, _ string) tenantRead {
+		return readCrossREST(callCtx, client, restBase, principal.Headers, taskID, marker)
 	}
 	var findings []attack.Finding
 	var incomplete error
 	for _, direction := range []struct {
 		name, source, destination string
-		create                    func(*attack.HTTPClient, attack.Principal, string, string) (string, error)
+		create                    func(context.Context, *attack.HTTPClient, attack.Principal, string, string) (string, error)
 		readSource, readDest      readFunc
 	}{
-		{"JSON-RPC to HTTP+JSON", rpcURL, rest.base,
-			func(client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
-				return createCrossRPC(rpcCtx, client, rpcURL, principal, marker, vars.RandID+suffix)
+		{"JSON-RPC to HTTP+JSON", rpcURL, restBase,
+			func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
+				return createCrossRPC(callCtx, client, rpcURL, principal, marker, vars.RandID+suffix)
 			}, rpcRead, restRead},
-		{"HTTP+JSON to JSON-RPC", rest.base, rpcURL,
-			func(client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
-				return createCrossREST(restCtx, client, rest.base, principal, marker, vars.RandID+suffix)
+		{"HTTP+JSON to JSON-RPC", restBase, rpcURL,
+			func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
+				return createCrossREST(callCtx, client, restBase, principal, marker, vars.RandID+suffix)
 			}, restRead, rpcRead},
 	} {
 		marker := "batesian cross-binding " + direction.name + " " + vars.RandID
-		taskID, err := direction.create(ownerClient, owner, marker, "-owner")
+		taskID, err := direction.create(ownerCtx, ownerClient, owner, marker, "-owner")
 		if err != nil {
 			incomplete = errors.Join(incomplete, err)
 			continue
 		}
 		readerMarker := marker + " reader control"
-		readerTaskID, err := direction.create(readerClient, reader, readerMarker, "-reader")
+		readerTaskID, err := direction.create(readerCtx, readerClient, reader, readerMarker, "-reader")
 		if err != nil {
 			incomplete = errors.Join(incomplete, err)
 			continue
 		}
 		read := func(fn readFunc, client *attack.HTTPClient, principal attack.Principal, phase string) tenantRead {
-			return fn(client, principal, taskID, marker, direction.name+"-"+phase)
+			return fn(ownerCtx, client, principal, taskID, marker, direction.name+"-"+phase)
 		}
-		readerControl := direction.readSource(readerClient, reader, readerTaskID, readerMarker,
+		readerControl := direction.readSource(readerCtx, readerClient, reader, readerTaskID, readerMarker,
 			vars.RandID+"-"+direction.name+"-reader-control")
 		sourceOwner := read(direction.readSource, ownerClient, owner, "source-owner")
 		sourceOther := read(direction.readSource, readerClient, reader, "source-other")
@@ -127,26 +106,85 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 	return findings, incomplete
 }
 
-func sameAdvertisedTenant(a, b *string) bool {
-	return a == nil && b == nil || a != nil && b != nil && *a == *b
+type crossBindingRoutePair struct {
+	rpcURL, restBase          string
+	ownerTenant, readerTenant *string
 }
 
-func sharedJSONRPCTenants(interfaces []a2aDiscoveryInterface, selectedURL, baseURL string) bool {
-	var first *string
-	seen := false
-	for _, iface := range interfaces {
-		if pinToTargetOrigin(iface.URL, baseURL) != selectedURL {
+type advertisedTenantSet struct {
+	unscoped bool
+	invalid  bool
+	tenants  map[string]bool
+}
+
+func (s *advertisedTenantSet) add(tenant *string) {
+	if tenant == nil {
+		s.unscoped = true
+	} else if *tenant == "" {
+		s.invalid = true
+	} else {
+		if s.tenants == nil {
+			s.tenants = make(map[string]bool)
+		}
+		s.tenants[*tenant] = true
+	}
+}
+
+func (s *advertisedTenantSet) unscopedOnly() bool {
+	return s.unscoped && !s.invalid && len(s.tenants) == 0
+}
+
+func (s *advertisedTenantSet) scopedFor(owner, reader string) bool {
+	return !s.unscoped && !s.invalid && s.tenants[owner] && s.tenants[reader]
+}
+
+func crossBindingRoutes(rpcInterfaces []a2aDiscoveryInterface, restInterfaces []httpJSONInterface,
+	baseURL, owner, reader string) (crossBindingRoutePair, bool) {
+	rpcSets := make(map[string]*advertisedTenantSet)
+	var rpcOrder []string
+	for _, iface := range rpcInterfaces {
+		if iface.ProtocolVersion != "1.0" {
 			continue
 		}
-		if !seen {
-			first, seen = iface.Tenant, true
+		rpcURL := pinToTargetOrigin(iface.URL, baseURL)
+		if rpcSets[rpcURL] == nil {
+			rpcSets[rpcURL] = &advertisedTenantSet{}
+			rpcOrder = append(rpcOrder, rpcURL)
+		}
+		rpcSets[rpcURL].add(iface.Tenant)
+	}
+	restSets := make(map[string]*advertisedTenantSet)
+	var restOrder []string
+	for _, iface := range restInterfaces {
+		if iface.version != "1.0" {
 			continue
 		}
-		if !sameAdvertisedTenant(first, iface.Tenant) {
-			return true
+		if restSets[iface.base] == nil {
+			restSets[iface.base] = &advertisedTenantSet{}
+			restOrder = append(restOrder, iface.base)
+		}
+		restSets[iface.base].add(iface.tenant)
+	}
+	for _, rpcURL := range rpcOrder {
+		for _, restBase := range restOrder {
+			rpcSet, restSet := rpcSets[rpcURL], restSets[restBase]
+			if rpcSet.unscopedOnly() && restSet.unscopedOnly() {
+				return crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase}, true
+			}
+			if rpcSet.scopedFor(owner, reader) && restSet.scopedFor(owner, reader) {
+				ownerRoute, readerRoute := owner, reader
+				return crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase,
+					ownerTenant: &ownerRoute, readerTenant: &readerRoute}, true
+			}
 		}
 	}
-	return false
+	return crossBindingRoutePair{}, false
+}
+
+func crossBindingContext(ctx context.Context, routes crossBindingRoutePair, tenant *string) context.Context {
+	ctx = withTenantRouting(ctx)
+	registerTenantRoute(ctx, routes.rpcURL, "JSONRPC", tenant)
+	return withHTTPJSONInterface(ctx, httpJSONInterface{base: routes.restBase, tenant: tenant, version: "1.0"})
 }
 
 func hasScopedJSONRPCAtURL(interfaces []a2aDiscoveryInterface, selectedURL, baseURL string) bool {
