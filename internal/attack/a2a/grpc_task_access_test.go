@@ -29,6 +29,7 @@ type grpcTaskFixture struct {
 	mu                        sync.Mutex
 	tasks                     map[a2a.TaskID]*a2a.Task
 	mode                      string
+	scoped                    bool
 	calls                     int
 	listCalls, subscribeCalls int
 }
@@ -41,7 +42,7 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 	if who == "" || f.mode == "reader-invalid" && who == "B" {
 		return nil, a2a.ErrUnauthenticated
 	}
-	if req == nil || req.Message == nil || len(req.Message.Parts) == 0 {
+	if req == nil || req.Tenant != f.routeTenant() || req.Message == nil || len(req.Message.Parts) == 0 {
 		return nil, a2a.ErrInvalidParams
 	}
 	task := a2a.NewSubmittedTask(req.Message, req.Message)
@@ -52,6 +53,9 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 }
 
 func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) (*a2a.Task, error) {
+	if req == nil || req.Tenant != f.routeTenant() {
+		return nil, a2a.ErrInvalidParams
+	}
 	who := grpcFixturePrincipal(ctx)
 	f.mu.Lock()
 	f.calls++
@@ -89,6 +93,9 @@ func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) 
 }
 
 func (f *grpcTaskFixture) ListTasks(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
+	if req == nil || req.Tenant != f.routeTenant() {
+		return nil, a2a.ErrInvalidParams
+	}
 	f.mu.Lock()
 	f.calls++
 	f.listCalls++
@@ -143,6 +150,10 @@ func (f *grpcTaskFixture) ListTasks(ctx context.Context, req *a2a.ListTasksReque
 
 func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
+		if req == nil || req.Tenant != f.routeTenant() {
+			yield(nil, a2a.ErrInvalidParams)
+			return
+		}
 		f.mu.Lock()
 		f.calls++
 		f.subscribeCalls++
@@ -194,6 +205,13 @@ func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.Subscrib
 	}
 }
 
+func (f *grpcTaskFixture) routeTenant() string {
+	if f.scoped {
+		return "route-a"
+	}
+	return ""
+}
+
 func grpcFixturePrincipal(ctx context.Context) string {
 	md, _ := metadata.FromIncomingContext(ctx)
 	if versions := md.Get("a2a-version"); len(versions) != 1 || versions[0] != "1.0" {
@@ -222,7 +240,8 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), mode: mode}
+	behavior := strings.TrimPrefix(mode, "scoped-")
+	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), mode: behavior, scoped: behavior != mode}
 	var serverOptions []grpc.ServerOption
 	if strings.HasPrefix(mode, "tls-") {
 		certServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -258,16 +277,28 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		if mode == "card-path" {
 			address = "http://" + listener.Addr().String() + "/a2a"
 		}
-		interfaces := []any{map[string]string{"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address}}
+		iface := map[string]string{"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address}
+		if fixture.scoped {
+			iface["tenant"] = fixture.routeTenant()
+		}
+		interfaces := []any{iface}
 		if mode == "mixed-tenants" {
 			interfaces = append(interfaces, map[string]string{
 				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": "A",
 			})
 		}
+		if mode == "scoped-ambiguous" {
+			interfaces = append(interfaces, map[string]string{
+				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": "route-b",
+			})
+		}
+		if mode == "scoped-empty" {
+			iface["tenant"] = ""
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"supportedInterfaces": interfaces,
-			"capabilities":        map[string]bool{"streaming": strings.HasPrefix(mode, "subscribe-")},
+			"capabilities":        map[string]bool{"streaming": strings.HasPrefix(behavior, "subscribe-")},
 		})
 	}))
 	t.Cleanup(cardServer.Close)
@@ -304,6 +335,12 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"card-scheme-mismatch", 0, true},
 		{"card-path", 0, true},
 		{"mixed-tenants", 0, true},
+		{"scoped-ambiguous", 0, true},
+		{"scoped-empty", 0, true},
+		{"scoped-protected", 0, true},
+		{"scoped-vulnerable", 2, false},
+		{"scoped-list-leak", 1, false},
+		{"scoped-subscribe-leak", 2, true},
 		{"list-protected", 0, false},
 		{"list-leak", 1, false},
 		{"list-anon-id-only", 1, false},
@@ -323,6 +360,7 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"subscribe-timeout", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			behavior := strings.TrimPrefix(tc.mode, "scoped-")
 			target, grpcTarget, fixture, _ := newGRPCTaskFixture(t, tc.mode)
 			principals := []attack.Principal{
 				{Name: "owner", Tenant: "A", Token: "token-a"},
@@ -364,18 +402,18 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 			listCalls, subscribeCalls := fixture.listCalls, fixture.subscribeCalls
 			fixture.mu.Unlock()
 			if listCalls > 10 || subscribeCalls > 6 ||
-				!strings.HasPrefix(tc.mode, "subscribe-") && subscribeCalls != 0 {
+				!strings.HasPrefix(behavior, "subscribe-") && subscribeCalls != 0 {
 				t.Fatalf("unbounded or unadvertised calls: list=%d subscribe=%d", listCalls, subscribeCalls)
 			}
 			for _, finding := range findings {
 				assertOpaqueTaskFinding(t, finding, append(taskIDs, "batesian grpc ")...)
 				wantConfidence := attack.ConfirmedExploit
 				wantAnonymous := "anonymous: denied"
-				if strings.HasPrefix(tc.mode, "list-") {
+				if strings.HasPrefix(behavior, "list-") {
 					wantConfidence = attack.RiskIndicator
 					wantAnonymous = "anonymous list: private marker absent or denied"
 				}
-				if strings.HasPrefix(tc.mode, "subscribe-") {
+				if strings.HasPrefix(behavior, "subscribe-") {
 					wantAnonymous = "anonymous subscription: denied"
 				}
 				if finding.Confidence != wantConfidence || !strings.Contains(finding.Evidence, wantAnonymous) {
@@ -392,7 +430,8 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 				t.Fatalf("public reverse task suppressed forward finding: %+v", findings[0])
 			}
 			if tc.mode == "card-mismatch" || tc.mode == "card-scheme-mismatch" ||
-				tc.mode == "card-path" || tc.mode == "mixed-tenants" {
+				tc.mode == "card-path" || tc.mode == "mixed-tenants" ||
+				tc.mode == "scoped-ambiguous" || tc.mode == "scoped-empty" {
 				fixture.mu.Lock()
 				calls := fixture.calls
 				fixture.mu.Unlock()

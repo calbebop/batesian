@@ -20,7 +20,7 @@ type grpcScopeResult struct {
 }
 
 func grpcListTask(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,
-	headers map[string]string, taskID, marker string) grpcScopeResult {
+	headers map[string]string, tenant, taskID, marker string) grpcScopeResult {
 	pageToken := ""
 	seen := map[string]bool{}
 	for page := 0; page < maxGRPCTaskListPages; page++ {
@@ -32,6 +32,7 @@ func grpcListTask(ctx context.Context, client a2apb.A2AServiceClient, timeout ti
 		}
 		pageSize, historyLength, includeArtifacts := int32(100), int32(10), true
 		response, err := client.ListTasks(callCtx, &a2apb.ListTasksRequest{
+			Tenant:   tenant,
 			PageSize: &pageSize, PageToken: pageToken, HistoryLength: &historyLength, IncludeArtifacts: &includeArtifacts,
 		})
 		cancel()
@@ -75,14 +76,14 @@ func grpcListTask(ctx context.Context, client a2apb.A2AServiceClient, timeout ti
 }
 
 func grpcSubscribeTask(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,
-	headers map[string]string, taskID, marker string) grpcScopeResult {
+	headers map[string]string, tenant, taskID, marker string) grpcScopeResult {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	callCtx, err := grpcCallContext(callCtx, headers)
 	if err != nil {
 		return grpcScopeResult{err: fmt.Errorf("%w: invalid gRPC subscription metadata", attack.ErrInconclusive)}
 	}
-	stream, err := client.SubscribeToTask(callCtx, &a2apb.SubscribeToTaskRequest{Id: taskID})
+	stream, err := client.SubscribeToTask(callCtx, &a2apb.SubscribeToTaskRequest{Tenant: tenant, Id: taskID})
 	if err == nil {
 		var response *a2apb.StreamResponse
 		response, err = stream.Recv()
@@ -119,22 +120,22 @@ func grpcSubscribeTask(ctx context.Context, client a2apb.A2AServiceClient, timeo
 }
 
 func (e *GRPCTaskAccessExecutor) checkGRPCListScope(ctx context.Context, client a2apb.A2AServiceClient,
-	timeout time.Duration, target string, owner, reader attack.Principal,
+	timeout time.Duration, target, tenant string, owner, reader attack.Principal,
 	ownerHeaders, readerHeaders map[string]string, taskID, marker string,
 	denials []attack.ExpectedDenial) ([]attack.Finding, error) {
-	owned := grpcListTask(ctx, client, timeout, ownerHeaders, taskID, marker)
+	owned := grpcListTask(ctx, client, timeout, ownerHeaders, tenant, taskID, marker)
 	if owned.unsupported {
 		return nil, fmt.Errorf("%w: owner gRPC ListTasks is unavailable", attack.ErrInconclusive)
 	}
 	if owned.err != nil || !owned.matched {
 		return nil, fmt.Errorf("%w: owner gRPC ListTasks did not show the marked task", attack.ErrInconclusive)
 	}
-	anonymous := grpcListTask(ctx, client, timeout, nil, taskID, marker)
+	anonymous := grpcListTask(ctx, client, timeout, nil, tenant, taskID, marker)
 	if anonymous.err != nil || anonymous.unsupported || anonymous.matched {
 		return nil, fmt.Errorf("%w: anonymous gRPC ListTasks did not establish a private-content control",
 			attack.ErrInconclusive)
 	}
-	cross := grpcListTask(ctx, client, timeout, readerHeaders, taskID, marker)
+	cross := grpcListTask(ctx, client, timeout, readerHeaders, tenant, taskID, marker)
 	if cross.err != nil || cross.unsupported {
 		return nil, fmt.Errorf("%w: cross-principal gRPC ListTasks was not judged", attack.ErrInconclusive)
 	}
@@ -161,18 +162,18 @@ func (e *GRPCTaskAccessExecutor) checkGRPCListScope(ctx context.Context, client 
 }
 
 func (e *GRPCTaskAccessExecutor) checkGRPCSubscribeScope(ctx context.Context, client a2apb.A2AServiceClient,
-	timeout time.Duration, target string, owner, reader attack.Principal,
+	timeout time.Duration, target, tenant string, owner, reader attack.Principal,
 	ownerHeaders, readerHeaders map[string]string, taskID, marker string) ([]attack.Finding, error) {
-	owned := grpcSubscribeTask(ctx, client, timeout, ownerHeaders, taskID, marker)
+	owned := grpcSubscribeTask(ctx, client, timeout, ownerHeaders, tenant, taskID, marker)
 	if owned.err != nil || owned.unsupported || !owned.matched {
 		return nil, fmt.Errorf("%w: owner gRPC subscription did not begin with the marked task", attack.ErrInconclusive)
 	}
-	anonymous := grpcSubscribeTask(ctx, client, timeout, nil, taskID, marker)
+	anonymous := grpcSubscribeTask(ctx, client, timeout, nil, tenant, taskID, marker)
 	if anonymous.err != nil || anonymous.unsupported || anonymous.found || !anonymous.denied {
 		return nil, fmt.Errorf("%w: anonymous gRPC subscription did not establish a private-task control",
 			attack.ErrInconclusive)
 	}
-	cross := grpcSubscribeTask(ctx, client, timeout, readerHeaders, taskID, marker)
+	cross := grpcSubscribeTask(ctx, client, timeout, readerHeaders, tenant, taskID, marker)
 	if cross.err != nil || cross.unsupported {
 		return nil, fmt.Errorf("%w: cross-principal gRPC subscription was not judged", attack.ErrInconclusive)
 	}

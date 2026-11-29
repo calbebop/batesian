@@ -421,10 +421,11 @@ Cross-binding findings omit task IDs and probe text.
 This opt-in v1.0 rule checks one advertised gRPC endpoint. Set
 `--a2a-grpc-target grpcs://host:port` or `a2a_grpc_target` in `batesian.yaml`.
 Plaintext `grpc://` is accepted only for loopback fixtures. The configured
-address must match an unscoped gRPC interface in the target's HTTP Agent Card;
-the card alone never authorizes a connection to another host or port. A config
-value is tied to the `target` in the same file. Explicit `--proxy` is not
-supported by this prototype.
+address must match an unambiguous v1.0 gRPC interface in the target's HTTP Agent
+Card. For a tenant-scoped interface, the rule sends its advertised `tenant` in
+each request. The card alone never authorizes a connection to another host or
+port. A config value is tied to the `target` in the same file. Explicit
+`--proxy` is not supported by this prototype.
 
 Two principals need distinct credentials and tenant labels. Each creates a
 task and reads its own unique text. The rule checks access in both directions.
@@ -432,7 +433,8 @@ Each direction needs its own explicitly denied anonymous control before a
 cross-tenant read can produce a confirmed finding. An inconclusive direction
 does not discard a finding from the other direction. Public tasks and
 unverified owner reads cannot produce confirmed findings. Direct `Message`
-replies, unsupported calls, and tenant-scoped card interfaces are not tested.
+replies and unsupported calls are not tested. Conflicting or empty tenant routes
+at the same address are reported as incomplete coverage.
 After a denied cross-principal `GetTask`, the rule walks up to three `ListTasks`
 pages per caller with a maximum page size of 100. It requires the owner's
 exact task ID and private marker in the list, then checks that anonymous
@@ -447,8 +449,8 @@ When the card advertises streaming, the rule also samples the first
 task as the initial event, anonymous denial, and a denied cross-principal
 `GetTask` before a matching cross-principal event becomes a confirmed finding.
 Terminal tasks, unsupported subscriptions, and missing initial events are not
-treated as proof of access. The rule does not test v0.3 gRPC or tenant-scoped
-interfaces. Findings omit task IDs and probe text.
+treated as proof of access. The rule does not test v0.3 gRPC. Findings omit
+task IDs and probe text.
 
 ---
 
