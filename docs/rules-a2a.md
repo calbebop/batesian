@@ -400,15 +400,16 @@ these controls, a confirmed cross-tenant read remains a general tenant finding.
 Findings keep the matched access and content location while omitting task IDs
 and probe text. Created task IDs remain in target objects for follow-up.
 
-For a card that advertises both unscoped v1.0 JSON-RPC and HTTP+JSON, the rule
-also tests the same task across the first compatible interface pair in both
-directions. It creates an owner task and a second-principal control task on the
-source binding. A cross-binding finding requires both principals to read their own
-probe text on the source, the task owner to read it on the destination, an
-explicit denial for the other principal on the source, an anonymous denial on
-the destination, and the other principal's destination read to return the
-owner's task ID and text. Tenant-scoped or ambiguous interface pairs, missing
-cross-binding owner reads, and unsupported routes are reported as not tested.
+For a card that advertises both v1.0 JSON-RPC and HTTP+JSON, the rule also
+tests the same task across the first unambiguous interface pair with matching
+tenant routing in both directions. It creates an owner task and a
+second-principal control task on the source binding. A cross-binding finding
+requires both principals to read their own probe text on the source. The owner
+must read it on the destination, the other principal must be denied on the
+source, and an anonymous read must be denied on the destination. The other
+principal's destination read must return the owner's task ID and text.
+Mismatched or ambiguous tenant routing, missing cross-binding owner reads, and
+unsupported routes are reported as not tested.
 Cross-binding findings omit task IDs and probe text.
 
 ---

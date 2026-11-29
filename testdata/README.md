@@ -45,7 +45,7 @@ a run that treats it as a clean result is reporting coverage it does not have.
 
 ## Server Registry
 
-The bundled rule set is **22 A2A + 40 MCP = 62 rules**. Every rule has an
+The bundled rule set is **22 A2A + 41 MCP = 63 rules**. Every rule has an
 in-process Go HTTP test server with vulnerable and control postures. The
 servers below provide standalone live validation for selected rules; some fixtures
 also run in CI. `mcp-task-access-001`, `mcp-cache-scope-001`,
@@ -501,13 +501,14 @@ was added or changed. `clean` is factual, unique and stable. Nothing beyond
 ```sh
 python testdata/mcp_vulnerable_version_server.py vulnerable  # medium indicator
 python testdata/mcp_vulnerable_version_server.py intermediate  # medium indicator
+python testdata/mcp_vulnerable_version_server.py recent        # medium indicator
 python testdata/mcp_vulnerable_version_server.py patched     # silent
 python testdata/mcp_vulnerable_version_server.py unknown     # silent
 batesian scan --target http://127.0.0.1:7809 --rule-ids mcp-vulnerable-version-001 -v
 ```
 
-The four postures differ only in `serverInfo`: two affected `mcp-git` versions,
-the fixed 2026.11.18 release, and an unrelated identity. The patched and
+The five postures differ only in `serverInfo`: three affected `mcp-git` versions,
+the fixed 2026.11.27 release, and an unrelated identity. The patched and
 unknown postures pin the upper range boundary and exact identity match. Only
 `initialize` is served; the rule reads identity and nothing else.
 

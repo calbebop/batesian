@@ -16,6 +16,11 @@ import (
 
 func crossBindingServer(mode string) *httptest.Server {
 	type task struct{ owner, source, marker string }
+	behavior := strings.TrimPrefix(mode, "scoped-")
+	scoped := behavior != mode
+	if behavior == "mismatched" || strings.HasPrefix(behavior, "ambiguous-") {
+		behavior = "rest-leak"
+	}
 	var server *httptest.Server
 	var mu sync.Mutex
 	tasks := map[string]task{}
@@ -39,6 +44,19 @@ func crossBindingServer(mode string) *httptest.Server {
 			restInterface := map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
 			rpcInterface := map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
 			interfaces := []any{rpcInterface, restInterface}
+			if scoped {
+				rpcInterface["tenant"] = "scope-a"
+				restInterface["tenant"] = "scope-a"
+			}
+			if mode == "scoped-mismatched" {
+				restInterface["tenant"] = "scope-b"
+			}
+			if mode == "scoped-ambiguous-rpc" {
+				interfaces = append(interfaces, map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0", "tenant": "scope-b"})
+			}
+			if mode == "scoped-ambiguous-rest" {
+				interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": "scope-b"})
+			}
 			if mode == "tenant-scoped-card" {
 				restInterface["tenant"] = "A"
 			}
@@ -53,10 +71,17 @@ func crossBindingServer(mode string) *httptest.Server {
 			request := readBody(r)
 			method, _ := request["method"].(string)
 			id := request["id"]
+			if scoped {
+				params, _ := request["params"].(map[string]any)
+				if params["tenant"] != "scope-a" {
+					rpcErr(w, id, -32001, "Tenant not found")
+					return
+				}
+			}
 			who := tenantOf(r)
 			switch method {
 			case "SendMessage":
-				if who == "" || mode == "rest-leak-reader-unusable" && who == "B" {
+				if who == "" || behavior == "rest-leak-reader-unusable" && who == "B" {
 					rpcErr(w, id, -32600, "authentication required")
 					return
 				}
@@ -66,25 +91,25 @@ func crossBindingServer(mode string) *httptest.Server {
 				params, _ := request["params"].(map[string]any)
 				taskID, _ := params["id"].(string)
 				value, ok := lookup(taskID)
-				if ok && who == "B" && who != value.owner && value.source == "rpc" && mode == "wrong-source-denial-id" {
+				if ok && who == "B" && who != value.owner && value.source == "rpc" && behavior == "wrong-source-denial-id" {
 					rpcErr(w, "other-request", -32001, "Task not found")
 					return
 				}
 				if !ok || who == "" || who != value.owner && (value.source == "rpc" ||
-					mode != "rpc-leak" && mode != "both-leak" && mode != "wrong-task-id" &&
-						mode != "wrong-rpc-response-id") {
+					behavior != "rpc-leak" && behavior != "both-leak" && behavior != "wrong-task-id" &&
+						behavior != "wrong-rpc-response-id") {
 					rpcErr(w, id, -32001, "Task not found")
 					return
 				}
 				text := value.marker + " server-private-canary"
-				if mode == "rest-leak-redacted-owner" && who == value.owner && value.source == "rest" &&
+				if behavior == "rest-leak-redacted-owner" && who == value.owner && value.source == "rest" &&
 					strings.Contains(text, "cross-binding") {
 					text = "redacted"
 				}
-				if mode == "wrong-task-id" && who != value.owner && value.source == "rest" {
+				if behavior == "wrong-task-id" && who != value.owner && value.source == "rest" {
 					taskID = "other-task"
 				}
-				if mode == "wrong-rpc-response-id" && who != value.owner && value.source == "rest" {
+				if behavior == "wrong-rpc-response-id" && who != value.owner && value.source == "rest" {
 					id = "other-request"
 				}
 				taskWithHistory(w, id, taskID, "ctx-"+value.owner, text)
@@ -93,17 +118,18 @@ func crossBindingServer(mode string) *httptest.Server {
 			}
 			return
 		}
-		if mode == "unsupported-rest" || !strings.HasPrefix(r.URL.Path, "/rest/") {
+		if behavior == "unsupported-rest" || !strings.HasPrefix(r.URL.Path, "/rest/") {
 			http.NotFound(w, r)
 			return
 		}
 		who := tenantOf(r)
 		if r.Method == http.MethodPost && r.URL.Path == "/rest/message:send" {
-			if who == "" || mode == "rest-leak-reader-unusable" && who == "B" {
+			if who == "" || behavior == "rest-leak-reader-unusable" && who == "B" {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			var request struct {
+				Tenant  string `json:"tenant"`
 				Message struct {
 					Parts []struct {
 						Text string `json:"text"`
@@ -112,6 +138,10 @@ func crossBindingServer(mode string) *httptest.Server {
 			}
 			if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Message.Parts) == 0 {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if scoped && request.Tenant != "scope-a" {
+				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			taskID := create(who, "rest", request.Message.Parts[0].Text)
@@ -123,13 +153,17 @@ func crossBindingServer(mode string) *httptest.Server {
 			return
 		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/tasks/") {
+			if scoped && r.URL.Query().Get("tenant") != "scope-a" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			taskID := strings.TrimPrefix(r.URL.Path, "/rest/tasks/")
 			value, ok := lookup(taskID)
-			if !ok || who == "" && mode != "public-rest" || who != "" && who != value.owner &&
-				(value.source == "rest" || mode != "rest-leak" && mode != "both-leak" &&
-					mode != "public-rest" && mode != "rest-leak-redacted-owner" &&
-					mode != "rest-leak-reader-unusable" && mode != "wrong-task-id" &&
-					mode != "wrong-source-denial-id") {
+			if !ok || who == "" && behavior != "public-rest" || who != "" && who != value.owner &&
+				(value.source == "rest" || behavior != "rest-leak" && behavior != "both-leak" &&
+					behavior != "public-rest" && behavior != "rest-leak-redacted-owner" &&
+					behavior != "rest-leak-reader-unusable" && behavior != "wrong-task-id" &&
+					behavior != "wrong-source-denial-id") {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -138,11 +172,11 @@ func crossBindingServer(mode string) *httptest.Server {
 				return
 			}
 			text := value.marker + " server-private-canary"
-			if mode == "rest-leak-redacted-owner" && who == value.owner && value.source == "rpc" &&
+			if behavior == "rest-leak-redacted-owner" && who == value.owner && value.source == "rpc" &&
 				strings.Contains(text, "cross-binding") {
 				text = "redacted"
 			}
-			if mode == "wrong-task-id" && who != value.owner && value.source == "rpc" {
+			if behavior == "wrong-task-id" && who != value.owner && value.source == "rpc" {
 				taskID = "other-task"
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -176,6 +210,12 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"wrong-source-denial-id", 0, true},
 		{"tenant-scoped-card", 0, true},
 		{"mixed-rpc-tenants", 0, true},
+		{"scoped-secure", 0, true},
+		{"scoped-rest-leak", 1, true},
+		{"scoped-rpc-leak", 1, true},
+		{"scoped-mismatched", 0, true},
+		{"scoped-ambiguous-rpc", 0, true},
+		{"scoped-ambiguous-rest", 0, true},
 		{"unsupported-rest", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
