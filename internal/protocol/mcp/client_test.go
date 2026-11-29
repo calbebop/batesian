@@ -13,6 +13,18 @@ import (
 	"testing"
 )
 
+func TestNewClient_RejectsURLCredentials(t *testing.T) {
+	for _, target := range []string{
+		"https://user:secret@example.com/mcp",
+		"https://example.com/mcp#fragment",
+		"https://example.com/mcp#",
+	} {
+		if _, err := NewClient(target); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("NewClient(%q) error = %v", target, err)
+		}
+	}
+}
+
 // TestWithSkipTLSVerify_TakesEffect confirms the security-relevant skip-TLS
 // option actually enables InsecureSkipVerify on a normally-constructed client.
 func TestWithSkipTLSVerify_TakesEffect(t *testing.T) {
@@ -68,6 +80,41 @@ func TestTryDiscover_RejectsUnrelatedOrIncompleteReplies(t *testing.T) {
 				t.Fatal("untrusted discovery reply was accepted")
 			}
 		})
+	}
+}
+
+func TestConnectPrefersExplicitTrailingSlash(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" && r.URL.Path != "/mcp/" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			ID     interface{} `json:"id"`
+			Method string      `json:"method"`
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Method != "server/discover" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"jsonrpc": "2.0", "id": request.ID,
+			"result": map[string]interface{}{
+				"resultType": "complete", "supportedVersions": []string{modernVersion},
+				"capabilities": map[string]interface{}{},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(srv.URL + "/mcp/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := client.Connect(t.Context())
+	if err != nil || session.Endpoint != srv.URL+"/mcp/" {
+		t.Fatalf("explicit trailing-slash route was not selected: session=%+v err=%v", session, err)
 	}
 }
 

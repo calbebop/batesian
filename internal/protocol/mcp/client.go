@@ -92,10 +92,13 @@ func WithSkipTLSVerify() ClientOption {
 func NewClient(baseURL string, opts ...ClientOption) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target URL %q: %w", baseURL, err)
+		return nil, errors.New("invalid target URL syntax")
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("target URL must use http or https scheme, got %q", u.Scheme)
+	}
+	if u.Opaque != "" || u.Hostname() == "" || u.User != nil || strings.Contains(baseURL, "#") {
+		return nil, errors.New("target URL must have a host and no userinfo or fragment")
 	}
 	c := &Client{
 		http: &http.Client{
@@ -106,7 +109,7 @@ func NewClient(baseURL string, opts ...ClientOption) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport:     &http.Transport{TLSClientConfig: &tls.Config{}, Proxy: http.ProxyFromEnvironment}, //nolint:gosec
 		},
-		baseURL: endpoint.TrimTrailingSlashes(u.String()),
+		baseURL: u.String(),
 	}
 	for _, o := range opts {
 		o(c)
