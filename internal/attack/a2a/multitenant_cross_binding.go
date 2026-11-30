@@ -250,11 +250,11 @@ func createCrossRPC(ctx context.Context, client *attack.HTTPClient, rpcURL strin
 		},
 	})
 	if err != nil || !taskSetupReplyAccepted(resp, requestID) {
-		return "", fmt.Errorf("%w: JSON-RPC task creation at %s did not return a correlated task", attack.ErrInconclusive, rpcURL)
+		return "", fmt.Errorf("%w: JSON-RPC task creation at %s did not return a correlated task", attack.ErrInconclusive, attack.RedactURL(rpcURL))
 	}
 	taskID, _ := extractTaskContext(resp.Body)
 	if taskID == "" {
-		return "", fmt.Errorf("%w: JSON-RPC task creation at %s returned no task ID", attack.ErrInconclusive, rpcURL)
+		return "", fmt.Errorf("%w: JSON-RPC task creation at %s returned no task ID", attack.ErrInconclusive, attack.RedactURL(rpcURL))
 	}
 	return taskID, nil
 }
@@ -266,11 +266,11 @@ func createCrossREST(ctx context.Context, client *attack.HTTPClient, base string
 	headers["Content-Type"] = "application/a2a+json"
 	resp, err := client.POST(ctx, sendURL, headers, restTaskSendRequest(randID+"-binding-rest", marker, "1.0"))
 	if err != nil || resp == nil || !resp.IsSuccess() || !resp.IsJSON() || isJSONRPCError(resp.Body) {
-		return "", fmt.Errorf("%w: HTTP+JSON task creation at %s did not return a task", attack.ErrInconclusive, sendURL)
+		return "", fmt.Errorf("%w: HTTP+JSON task creation at %s did not return a task", attack.ErrInconclusive, attack.RedactURL(sendURL))
 	}
 	taskID := restPushTaskID(resp)
 	if taskID == "" {
-		return "", fmt.Errorf("%w: HTTP+JSON task creation at %s returned no task ID", attack.ErrInconclusive, sendURL)
+		return "", fmt.Errorf("%w: HTTP+JSON task creation at %s returned no task ID", attack.ErrInconclusive, attack.RedactURL(sendURL))
 	}
 	return taskID, nil
 }
@@ -335,18 +335,19 @@ func readCrossREST(ctx context.Context, client *attack.HTTPClient, base string, 
 
 func (e *MultiTenantIsolationExecutor) crossBindingFinding(direction, source, destination string,
 	owner, reader attack.Principal, read tenantRead) attack.Finding {
-	pairID := sha256.Sum256([]byte(source + "\x00" + destination))
+	displaySource, displayDestination := attack.RedactURL(source), attack.RedactURL(destination)
+	pairID := sha256.Sum256([]byte(displaySource + "\x00" + displayDestination))
 	return attack.Finding{
 		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "high", Confidence: attack.ConfirmedExploit,
 		Title: "A2A task content crosses a tenant boundary on another advertised binding",
 		Description: fmt.Sprintf("Principal %q (tenant %q) received principal %q's (tenant %q) probe text from a task through %s. The same principal was denied on the creation binding; the owner read the content on both bindings, and an anonymous destination read was denied.",
 			reader.Name, reader.Tenant, owner.Name, owner.Tenant, read.method),
 		Evidence: fmt.Sprintf("direction: %s\nsource: %s\ndestination: %s\nowner: %s (tenant %s)\nreader: %s (tenant %s)\nowner task and probe text: matched (values omitted)\nsource reader: denied\ndestination anonymous: denied\nmatched task content omitted",
-			direction, source, destination, owner.Name, owner.Tenant, reader.Name, reader.Tenant),
-		Remediation: e.rule.Remediation, TargetURL: destination,
+			direction, displaySource, displayDestination, owner.Name, owner.Tenant, reader.Name, reader.Tenant),
+		Remediation: e.rule.Remediation, TargetURL: displayDestination,
 		FingerprintKey: accessFindingIdentity(fmt.Sprintf("cross-binding:%s:%x", direction, pairID), owner, reader),
 		Chain: []attack.ChainStep{
-			{Hop: 1, Principal: owner.Name, Action: "create task on " + source, Outcome: "owner read probe text on both bindings"},
+			{Hop: 1, Principal: owner.Name, Action: "create task on " + displaySource, Outcome: "owner read probe text on both bindings"},
 			{Hop: 2, Principal: reader.Name, Action: "read task on source binding", Outcome: "denied"},
 			{Hop: 3, Principal: reader.Name, Action: "read task on destination binding", Outcome: "GRANTED - read owner's probe text"},
 		},

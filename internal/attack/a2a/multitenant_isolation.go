@@ -134,7 +134,7 @@ func tenantJSONRPCContexts(ctx context.Context, client *attack.HTTPClient, baseU
 	}
 	if !routes.scopedFor(owner, reader) {
 		return nil, nil, fmt.Errorf("%w: JSON-RPC interface at %s has no distinct advertised routes for both tenants",
-			attack.ErrInconclusive, endpoint)
+			attack.ErrInconclusive, attack.RedactURL(endpoint))
 	}
 	ownerRoute, readerRoute := owner, reader
 	return withJSONRPCInterface(ctx, endpoint, &ownerRoute), withJSONRPCInterface(ctx, endpoint, &readerRoute), nil
@@ -368,7 +368,7 @@ func (e *MultiTenantIsolationExecutor) finding(endpoint, binding string, reader,
 				"owner task and probe text: matched (values omitted)\nlocation: %s\nmatched task content omitted",
 			reader.Name, reader.Tenant, owner.Name, owner.Tenant, read.method, read.location),
 		Remediation:    e.rule.Remediation,
-		TargetURL:      endpoint,
+		TargetURL:      attack.RedactURL(endpoint),
 		FingerprintKey: accessFindingIdentity("tenant-read:"+binding, owner, reader),
 		Chain: []attack.ChainStep{
 			{Hop: 1, Principal: owner.Name, Action: "authenticate and create task", Outcome: "task created (owner " + owner.Tenant + ")"},

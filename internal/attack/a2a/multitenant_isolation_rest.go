@@ -39,7 +39,7 @@ func (e *MultiTenantIsolationExecutor) probeREST(ctx context.Context, target, ra
 			}
 			if !matched {
 				incomplete = errors.Join(incomplete, fmt.Errorf("%w: HTTP+JSON interface at %s has no distinct advertised routes for principals %s and %s",
-					attack.ErrInconclusive, base, a.Name, b.Name))
+					attack.ErrInconclusive, attack.RedactURL(base), a.Name, b.Name))
 				sharedHandled[base] = true
 				continue
 			}
@@ -56,13 +56,13 @@ func (e *MultiTenantIsolationExecutor) probeREST(ctx context.Context, target, ra
 		}
 		if !baseTested {
 			incomplete = errors.Join(incomplete, fmt.Errorf("%w: advertised HTTP+JSON interface at %s yielded no testable owner tasks",
-				attack.ErrInconclusive, base))
+				attack.ErrInconclusive, attack.RedactURL(base)))
 		}
 	}
 	for _, iface := range interfaces {
 		if (iface.tenant != nil || sharedHTTPJSONTenants(interfaces, iface.base)) && !sharedHandled[iface.base] {
 			incomplete = errors.Join(incomplete, fmt.Errorf("%w: HTTP+JSON interface at %s does not map to both configured tenant labels",
-				attack.ErrInconclusive, iface.base))
+				attack.ErrInconclusive, attack.RedactURL(iface.base)))
 			sharedHandled[iface.base] = true
 		}
 	}

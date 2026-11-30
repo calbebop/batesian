@@ -399,8 +399,9 @@ version-specific finding also requires the owner to read the same marked task
 through both versions, the other principal to be denied by v1.0 `GetTask` and
 granted by v0.3 `tasks/get`, and an anonymous v0.3 read to be denied. Without
 these controls, a confirmed cross-tenant read remains a general tenant finding.
-Findings keep the matched access and content location while omitting task IDs
-and probe text. Created task IDs remain in target objects for follow-up.
+Findings keep the matched access and content location while omitting task IDs,
+probe text, and route query values. Created task IDs remain in target objects
+for follow-up.
 
 For a card that advertises both v1.0 JSON-RPC and HTTP+JSON, the rule also
 tests the same task across up to four matching interface pairs in advertised order,
@@ -416,9 +417,8 @@ must be denied on the source, and an anonymous destination read must be denied.
 The other principal's destination read must return the owner's task ID and text.
 Single scoped routes, mixed scoped and unscoped routes, missing cross-binding
 owner reads, and unsupported routes are reported as not tested.
-Cross-binding findings omit task IDs and probe text.
-Their SARIF identities include the interface pair, so existing cross-binding
-alerts receive new identities once after this change.
+Cross-binding findings omit task IDs, probe text, and route query values.
+Their SARIF identities include the interface pair without its query values.
 
 ---
 

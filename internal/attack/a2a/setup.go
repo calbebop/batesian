@@ -170,6 +170,7 @@ const jsonRPCMethodNotFound = -32601
 //
 // resp is nil when the request got no answer at all.
 func classifyTaskSetup(what, endpoint string, credentialed bool, resp *attack.Response) setupObservation {
+	displayEndpoint := attack.RedactURL(endpoint)
 	if resp == nil {
 		return setupObservation{setupOtherRefusal, what + " did not answer, so no task existed to test with"}
 	}
@@ -180,21 +181,21 @@ func classifyTaskSetup(what, endpoint string, credentialed bool, resp *attack.Re
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return setupObservation{setupAuthRefused, fmt.Sprintf(
 			"%s at %s was refused with HTTP %d %s, so no task existed to test with",
-			what, endpoint, resp.StatusCode, attack.CredentialNote(credentialed))}
+			what, displayEndpoint, resp.StatusCode, attack.CredentialNote(credentialed))}
 	}
 	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests ||
 		resp.StatusCode >= http.StatusInternalServerError {
 		return setupObservation{setupOtherRefusal, fmt.Sprintf(
 			"%s at %s returned HTTP %d, so no task existed to test with",
-			what, endpoint, resp.StatusCode)}
+			what, displayEndpoint, resp.StatusCode)}
 	}
 
 	code, hasErr := jsonRPCErrorCode(resp.Body)
 	msg := jsonRPCErrorMessage(resp.Body)
 	if hasErr && attack.AuthFlavoredMessage(msg) {
 		return setupObservation{setupAuthRefused, fmt.Sprintf(
-			"%s at %s was refused as unauthorized (JSON-RPC %d: %q) %s, so no task existed "+
-				"to test with", what, endpoint, code, msg, attack.CredentialNote(credentialed))}
+			"%s at %s was refused as unauthorized (JSON-RPC %d) %s, so no task existed "+
+				"to test with", what, displayEndpoint, code, attack.CredentialNote(credentialed))}
 	}
 	if hasErr {
 		switch code {
@@ -203,19 +204,19 @@ func classifyTaskSetup(what, endpoint string, credentialed bool, resp *attack.Re
 			return setupObservation{setupFeatureAbsent, ""}
 		}
 		return setupObservation{setupOtherRefusal, fmt.Sprintf(
-			"%s at %s was refused (JSON-RPC %d: %q), so no task existed to test with",
-			what, endpoint, code, msg)}
+			"%s at %s was refused (JSON-RPC %d), so no task existed to test with",
+			what, displayEndpoint, code)}
 	}
 	if !resp.IsSuccess() {
 		return setupObservation{setupOtherRefusal, fmt.Sprintf(
 			"%s at %s was answered with HTTP %d and no JSON-RPC error, so no task existed "+
-				"to test with", what, endpoint, resp.StatusCode)}
+				"to test with", what, displayEndpoint, resp.StatusCode)}
 	}
 	// Answered, and carried no task. A2A lets an agent reply with a Message instead
 	// of a Task, which is legal and still leaves this rule nothing to work with.
 	return setupObservation{setupOtherRefusal, fmt.Sprintf(
 		"%s at %s was accepted but the reply carried no task id, so no task existed to "+
-			"test with", what, endpoint)}
+			"test with", what, displayEndpoint)}
 }
 
 // classifyPushRegistration keeps a failed config write distinct from unsupported push.
