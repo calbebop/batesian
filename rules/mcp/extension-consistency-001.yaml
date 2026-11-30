@@ -1,6 +1,6 @@
 id: mcp-extension-consistency-001
 info:
-  name: MCP Extension Resource Consistency
+  name: MCP Extension Consistency
   author: batesian
   severity: medium
   description: |
@@ -9,17 +9,21 @@ info:
     modern wire. A Skills content finding requires a stable manifest whose
     SKILL.md bytes repeatedly fail its size or SHA-256 digest. An Apps finding
     requires a stable tool reference whose read response repeatedly violates
-    the UI resource format. Findings are indicators of broken content binding
-    or resource metadata, not host-side compromise.
+    the UI resource format. For advertised Events support, checks up to four
+    events/list pages and sixteen descriptors. A malformed descriptor must be
+    observed twice before it becomes a low severity indicator. These checks
+    do not test host-side compromise or event authorization.
 
   references:
     - https://skills.extensions.modelcontextprotocol.io/specification/beta/skills
     - https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
+    - https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx
 
   tags:
     - mcp
     - skills
     - apps
+    - events
     - integrity
 
 attack:
@@ -31,4 +35,6 @@ remediation: |
   returned by resources/read; refresh the manifest when content changes. For
   Apps, use a ui:// resource URI and return content under that same URI with
   text/html;profile=mcp-app and text or a valid base64 blob. Keep host approval,
-  sandbox, and content verification controls in place separately.
+  sandbox, and content verification controls in place separately. For Events,
+  publish valid event names, nonempty delivery modes, and input and payload
+  schemas; paginate events/list without repeating cursors.
