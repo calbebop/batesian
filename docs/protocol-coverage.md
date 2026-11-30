@@ -2,7 +2,7 @@
 
 This page records what the live compatibility gates and endpoint rules actually
 exercise. The advisory matrix was reviewed on 2026-11-27; the modern protocol
-sections were updated on 2026-11-13. A rule finding describes observed behavior
+sections were updated on 2026-11-29. A rule finding describes observed behavior
 on the scanned surface; it does not establish that a particular package or CVE
 is present.
 
@@ -11,7 +11,7 @@ is present.
 | Protocol | Reference target | CI exercise | Limit |
 |---|---|---|---|
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Current [A2A Python SDK 1.x](https://github.com/a2aproject/a2a-python/releases) | Card discovery; JSON-RPC `SendMessage`/`GetTask`; HTTP+JSON `message:send`/`tasks/{id}`; confirmed `a2a-session-smuggle-001` on JSON-RPC | The SDK target is not a secured deployment. The rule check is on JSON-RPC only. |
-| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled dual-binding tenant fixture | `a2a-multitenant-isolation-001` reads owner-created tasks across advertised JSON-RPC and HTTP+JSON in both directions, including distinct tenant routes on both bindings, with protected, public, and malformed controls. | The fixture exercises the authorization oracle, not an official SDK deployment. Single scoped routes, mixed scoped and unscoped routes, and unmatched tenant routing are not tested. |
+| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled dual-binding tenant fixture | `a2a-multitenant-isolation-001` reads owner-created tasks across advertised JSON-RPC and HTTP+JSON in both binding and principal directions, including distinct tenant routes on both bindings, with protected, public, and malformed controls. | The fixture exercises the authorization oracle, not an official SDK deployment. Single scoped routes, mixed scoped and unscoped routes, and unmatched tenant routing are not tested. |
 | [A2A 1.0.1 versioning](https://a2a-protocol.org/v1.0.1/specification/#36-versioning) | Dual-version JSON-RPC tenant fixture | `a2a-multitenant-isolation-001` attributes a version-specific breach only when a card advertises v1.0 and v0.3 at the same unscoped URL, the owner reads the marked task on both versions, v1.0 denies the other principal, and v0.3 grants that principal while denying anonymous access. | This is a task authorization comparison, not a general protocol downgrade or client fallback check. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, unsupported, and distinct tenant-route controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial `SubscribeToTask` events when streaming is advertised. No v0.3 gRPC, missing principal routes, or mixed scoped and unscoped routes. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled vulnerable and bound push fixtures | JSON-RPC and HTTP+JSON subscription scope controls | These fixtures implement only the routes needed by the rule. |

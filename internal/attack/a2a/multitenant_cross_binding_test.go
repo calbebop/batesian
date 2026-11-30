@@ -132,7 +132,8 @@ func crossBindingServer(mode string) *httptest.Server {
 				}
 				if !ok || who == "" || who != value.owner && (value.source == "rpc" ||
 					behavior != "rpc-leak" && behavior != "both-leak" && behavior != "wrong-task-id" &&
-						behavior != "wrong-rpc-response-id") {
+						behavior != "wrong-rpc-response-id" &&
+						!(behavior == "reverse-rpc-leak" && who == "A")) {
 					rpcErr(w, id, -32001, "Task not found")
 					return
 				}
@@ -209,8 +210,13 @@ func crossBindingServer(mode string) *httptest.Server {
 				(value.source == "rest" || behavior != "rest-leak" && behavior != "both-leak" &&
 					behavior != "public-rest" && behavior != "rest-leak-redacted-owner" &&
 					behavior != "rest-leak-reader-unusable" && behavior != "wrong-task-id" &&
-					behavior != "wrong-source-denial-id" && !restLeak) {
+					behavior != "wrong-source-denial-id" && behavior != "rest-leak-reverse-owner-unreadable" &&
+					!(behavior == "reverse-rest-leak" && who == "A") && !restLeak) {
 				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if behavior == "rest-leak-reverse-owner-unreadable" && who == "B" && value.owner == "B" && value.source == "rpc" {
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			if who == "" && value.source == "rest" {
@@ -245,15 +251,18 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		inconclusive bool
 	}{
 		{"secure", 0, false},
-		{"rest-leak", 1, false},
-		{"rpc-leak", 1, false},
-		{"both-leak", 2, false},
+		{"rest-leak", 2, false},
+		{"rpc-leak", 2, false},
+		{"both-leak", 4, false},
+		{"reverse-rest-leak", 1, false},
+		{"reverse-rpc-leak", 1, false},
+		{"rest-leak-reverse-owner-unreadable", 1, true},
 		{"public-rest", 0, false},
 		{"rest-leak-redacted-owner", 0, true},
 		{"rest-leak-reader-unusable", 0, true},
 		{"wrong-task-id", 0, true},
 		{"wrong-rpc-response-id", 0, true},
-		{"wrong-source-denial-id", 0, true},
+		{"wrong-source-denial-id", 1, true},
 		{"tenant-scoped-card", 0, true},
 		{"mixed-rpc-tenants", 0, true},
 		{"scoped-secure", 0, true},
@@ -263,17 +272,19 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"scoped-ambiguous-rpc", 0, true},
 		{"scoped-ambiguous-rest", 0, true},
 		{"routed-secure", 0, false},
-		{"routed-rest-leak", 1, false},
-		{"routed-rpc-leak", 1, false},
-		{"routed-both-leak", 2, false},
+		{"routed-rest-leak", 2, false},
+		{"routed-rpc-leak", 2, false},
+		{"routed-both-leak", 4, false},
+		{"routed-reverse-rest-leak", 1, false},
+		{"routed-reverse-rpc-leak", 1, false},
 		{"routed-missing-rpc", 0, true},
 		{"routed-missing-rest", 0, true},
 		{"routed-mixed-rpc", 0, true},
 		{"routed-mixed-rest", 0, true},
-		{"multi-rest", 1, false},
-		{"multi-rest-both-leak", 2, false},
-		{"multi-rest-first-unsupported", 1, true},
-		{"multi-rest-over-cap", 1, true},
+		{"multi-rest", 2, false},
+		{"multi-rest-both-leak", 4, false},
+		{"multi-rest-first-unsupported", 2, true},
+		{"multi-rest-over-cap", 2, true},
 		{"unsupported-rest", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -287,6 +298,11 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 			}
 			assertUniqueFindingIdentities(t, findings)
 			for _, finding := range findings {
+				if (strings.HasPrefix(tc.mode, "reverse-") || strings.HasPrefix(tc.mode, "routed-reverse-")) &&
+					(!strings.Contains(finding.Evidence, "owner: tenant-b (tenant B)") ||
+						!strings.Contains(finding.Evidence, "reader: tenant-a (tenant A)")) {
+					t.Fatalf("reverse-only leak was misattributed: %+v", finding)
+				}
 				if finding.Confidence != attack.ConfirmedExploit ||
 					!strings.Contains(finding.Evidence, "source reader: denied") ||
 					!strings.Contains(finding.Evidence, "destination anonymous: denied") ||

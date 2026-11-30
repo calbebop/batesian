@@ -35,16 +35,27 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 			attack.ErrInconclusive, maxCrossBindingPairs)
 	}
 	for index, route := range routes {
-		pairFindings, pairErr := e.probeCrossBindingPair(ctx, vars, route, index, owner, reader,
-			ownerClient, readerClient, anonClient)
-		findings = append(findings, pairFindings...)
-		incomplete = errors.Join(incomplete, pairErr)
+		reversed := route
+		reversed.ownerTenant, reversed.readerTenant = route.readerTenant, route.ownerTenant
+		for orientation, attempt := range []struct {
+			route                     crossBindingRoutePair
+			owner, reader             attack.Principal
+			ownerClient, readerClient *attack.HTTPClient
+		}{
+			{route, owner, reader, ownerClient, readerClient},
+			{reversed, reader, owner, readerClient, ownerClient},
+		} {
+			pairFindings, pairErr := e.probeCrossBindingPair(ctx, vars, attempt.route, index, orientation,
+				attempt.owner, attempt.reader, attempt.ownerClient, attempt.readerClient, anonClient)
+			findings = append(findings, pairFindings...)
+			incomplete = errors.Join(incomplete, pairErr)
+		}
 	}
 	return findings, incomplete
 }
 
 func (e *MultiTenantIsolationExecutor) probeCrossBindingPair(ctx context.Context, vars attack.Vars,
-	routes crossBindingRoutePair, pairIndex int, owner, reader attack.Principal,
+	routes crossBindingRoutePair, pairIndex, orientation int, owner, reader attack.Principal,
 	ownerClient, readerClient, anonClient *attack.HTTPClient) ([]attack.Finding, error) {
 	rpcURL, restBase := routes.rpcURL, routes.restBase
 	if !principalCredentialPresent(ownerClient, rpcURL, owner.Headers) ||
@@ -54,7 +65,7 @@ func (e *MultiTenantIsolationExecutor) probeCrossBindingPair(ctx context.Context
 		return nil, fmt.Errorf("%w: both principals need credentials on both advertised bindings", attack.ErrInconclusive)
 	}
 
-	pairID := fmt.Sprintf("%s-%d", vars.RandID, pairIndex)
+	pairID := fmt.Sprintf("%s-%d-%d", vars.RandID, pairIndex, orientation)
 	ownerCtx := crossBindingContext(ctx, routes, routes.ownerTenant)
 	readerCtx := crossBindingContext(ctx, routes, routes.readerTenant)
 	type readFunc func(context.Context, *attack.HTTPClient, attack.Principal, string, string, string) tenantRead
