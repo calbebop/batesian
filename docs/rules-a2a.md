@@ -163,6 +163,7 @@ accepted while anonymous access is refused is a critical authentication bypass.
 If the anonymous control is inconclusive, fabricated-token acceptance is a
 medium-severity indicator and the scan records incomplete coverage. The strongest
 result across bindings is reported. Findings omit the returned card and token.
+Reported card URLs keep the path but omit query values.
 
 An [issue in the A2A samples repository](https://github.com/a2aproject/a2a-samples/issues/340)
 reports that its `helloworld` example returns an extended card with or without
@@ -562,7 +563,7 @@ checks:
   lifetime.
 
 Findings identify the affected path, missing fields, or freshness lifetime
-without copying card-declared URLs or response header values.
+without copying card-declared URLs, query values, or response header values.
 
 The A2A JWS protected header does not require `exp`. Card signatures without it
 are not reported; key expiry and revocation depend on the verifier's key source.

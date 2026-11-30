@@ -289,10 +289,10 @@ func (e *PushSSRFExecutor) Execute(ctx context.Context, target string, opts atta
 				Title:      "A2A agent delivered to a local or private push callback",
 				Description: fmt.Sprintf("The A2A server at %s made an HTTP request to the configured local or private callback address. "+
 					"Review whether private callbacks are allowed. Access to other internal services was not tested.",
-					target),
+					attack.RedactURL(target)),
 				Evidence:    evidence,
 				Remediation: e.rule.Remediation,
-				TargetURL:   target,
+				TargetURL:   attack.RedactURL(target),
 			})
 		}
 		// A public callback does not prove private reachability.
@@ -312,7 +312,7 @@ func (e *PushSSRFExecutor) Execute(ctx context.Context, target string, opts atta
 				acceptedBinding, token),
 			Evidence:    fmt.Sprintf("Task accepted via %s. Callback marker: %s; URL omitted", acceptedBinding, token),
 			Remediation: e.rule.Remediation,
-			TargetURL:   target,
+			TargetURL:   attack.RedactURL(target),
 		})
 	}
 	return findings, nil
@@ -328,7 +328,7 @@ func classifyRESTPushTaskSetup(what, url string, credentialed bool, resp *attack
 		}
 		if !resp.IsSuccess() {
 			return setupObservation{rank: setupOtherRefusal,
-				reason: fmt.Sprintf("%s at %s returned HTTP %d without a task", what, url, resp.StatusCode)}
+				reason: fmt.Sprintf("%s at %s returned HTTP %d without a task", what, attack.RedactURL(url), resp.StatusCode)}
 		}
 	}
 	return classifyTaskSetup(what, url, credentialed, resp)

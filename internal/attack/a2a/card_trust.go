@@ -47,6 +47,8 @@ func (e *CardTrustExecutor) Execute(ctx context.Context, target string, opts att
 
 	primaryBody, primaryCache, primaryOK, primaryReason := fetchCardWithOutcome(ctx, client, primaryURL)
 	legacyBody, legacyCache, legacyOK, legacyReason := fetchCardWithOutcome(ctx, client, legacyURL)
+	primaryURL = attack.RedactURL(primaryURL)
+	legacyURL = attack.RedactURL(legacyURL)
 	var unobserved []string
 	if primaryReason != "" {
 		unobserved = append(unobserved, primaryURL+": "+primaryReason)

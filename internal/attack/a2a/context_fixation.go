@@ -288,7 +288,7 @@ func (e *ContextFixationExecutor) taskHistoryContains(ctx context.Context, c *at
 			if !readable {
 				partial = true
 				obs.observe(setupObservation{setupOtherRefusal,
-					fmt.Sprintf("%s at %s did not return the requested task with a usable history", what, endpoint)})
+					fmt.Sprintf("%s at %s did not return the requested task with a usable history", what, attack.RedactURL(endpoint))})
 			}
 			continue
 		}
@@ -338,6 +338,7 @@ func contextTaskHistoryHasText(body []byte, requestID, taskID, marker string) (r
 
 // finding builds the confirmed context-fixation cross-principal disclosure.
 func (e *ContextFixationExecutor) finding(endpoint string, attacker, victim attack.Principal) attack.Finding {
+	endpoint = attack.RedactURL(endpoint)
 	return attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
