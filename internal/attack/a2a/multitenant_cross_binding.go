@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,11 +23,29 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 	if len(restInterfaces) == 0 {
 		return nil, nil
 	}
-	routes, matched := crossBindingRoutes(rpcInterfaces, restInterfaces, vars.BaseURL, owner.Tenant, reader.Tenant)
-	if !matched {
+	routes, truncated := crossBindingRoutes(rpcInterfaces, restInterfaces, vars.BaseURL, owner.Tenant, reader.Tenant)
+	if len(routes) == 0 {
 		return nil, fmt.Errorf("%w: advertised JSON-RPC and HTTP+JSON interfaces have no v1.0 pair with matching routes for both tenants",
 			attack.ErrInconclusive)
 	}
+	var findings []attack.Finding
+	var incomplete error
+	if truncated {
+		incomplete = fmt.Errorf("%w: cross-binding checks reached the limit of %d advertised interface pairs",
+			attack.ErrInconclusive, maxCrossBindingPairs)
+	}
+	for index, route := range routes {
+		pairFindings, pairErr := e.probeCrossBindingPair(ctx, vars, route, index, owner, reader,
+			ownerClient, readerClient, anonClient)
+		findings = append(findings, pairFindings...)
+		incomplete = errors.Join(incomplete, pairErr)
+	}
+	return findings, incomplete
+}
+
+func (e *MultiTenantIsolationExecutor) probeCrossBindingPair(ctx context.Context, vars attack.Vars,
+	routes crossBindingRoutePair, pairIndex int, owner, reader attack.Principal,
+	ownerClient, readerClient, anonClient *attack.HTTPClient) ([]attack.Finding, error) {
 	rpcURL, restBase := routes.rpcURL, routes.restBase
 	if !principalCredentialPresent(ownerClient, rpcURL, owner.Headers) ||
 		!principalCredentialPresent(ownerClient, restBase, owner.Headers) ||
@@ -35,11 +54,12 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 		return nil, fmt.Errorf("%w: both principals need credentials on both advertised bindings", attack.ErrInconclusive)
 	}
 
+	pairID := fmt.Sprintf("%s-%d", vars.RandID, pairIndex)
 	ownerCtx := crossBindingContext(ctx, routes, routes.ownerTenant)
 	readerCtx := crossBindingContext(ctx, routes, routes.readerTenant)
 	type readFunc func(context.Context, *attack.HTTPClient, attack.Principal, string, string, string) tenantRead
 	rpcRead := func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, taskID, marker, phase string) tenantRead {
-		return readCrossRPC(callCtx, client, rpcURL, principal.Headers, taskID, marker, vars.RandID+"-"+phase)
+		return readCrossRPC(callCtx, client, rpcURL, principal.Headers, taskID, marker, pairID+"-"+phase)
 	}
 	restRead := func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, taskID, marker, _ string) tenantRead {
 		return readCrossREST(callCtx, client, restBase, principal.Headers, taskID, marker)
@@ -53,14 +73,14 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 	}{
 		{"JSON-RPC to HTTP+JSON", rpcURL, restBase,
 			func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
-				return createCrossRPC(callCtx, client, rpcURL, principal, marker, vars.RandID+suffix)
+				return createCrossRPC(callCtx, client, rpcURL, principal, marker, pairID+suffix)
 			}, rpcRead, restRead},
 		{"HTTP+JSON to JSON-RPC", restBase, rpcURL,
 			func(callCtx context.Context, client *attack.HTTPClient, principal attack.Principal, marker, suffix string) (string, error) {
-				return createCrossREST(callCtx, client, restBase, principal, marker, vars.RandID+suffix)
+				return createCrossREST(callCtx, client, restBase, principal, marker, pairID+suffix)
 			}, restRead, rpcRead},
 	} {
-		marker := "batesian cross-binding " + direction.name + " " + vars.RandID
+		marker := "batesian cross-binding " + direction.name + " " + pairID
 		taskID, err := direction.create(ownerCtx, ownerClient, owner, marker, "-owner")
 		if err != nil {
 			incomplete = errors.Join(incomplete, err)
@@ -76,7 +96,7 @@ func (e *MultiTenantIsolationExecutor) probeCrossBinding(ctx context.Context, va
 			return fn(ownerCtx, client, principal, taskID, marker, direction.name+"-"+phase)
 		}
 		readerControl := direction.readSource(readerCtx, readerClient, reader, readerTaskID, readerMarker,
-			vars.RandID+"-"+direction.name+"-reader-control")
+			pairID+"-"+direction.name+"-reader-control")
 		sourceOwner := read(direction.readSource, ownerClient, owner, "source-owner")
 		sourceOther := read(direction.readSource, readerClient, reader, "source-other")
 		destOwner := read(direction.readDest, ownerClient, owner, "destination-owner")
@@ -111,6 +131,8 @@ type crossBindingRoutePair struct {
 	ownerTenant, readerTenant *string
 }
 
+const maxCrossBindingPairs = 4
+
 type advertisedTenantSet struct {
 	unscoped bool
 	invalid  bool
@@ -139,7 +161,7 @@ func (s *advertisedTenantSet) scopedFor(owner, reader string) bool {
 }
 
 func crossBindingRoutes(rpcInterfaces []a2aDiscoveryInterface, restInterfaces []httpJSONInterface,
-	baseURL, owner, reader string) (crossBindingRoutePair, bool) {
+	baseURL, owner, reader string) ([]crossBindingRoutePair, bool) {
 	rpcSets := make(map[string]*advertisedTenantSet)
 	var rpcOrder []string
 	for _, iface := range rpcInterfaces {
@@ -165,20 +187,27 @@ func crossBindingRoutes(rpcInterfaces []a2aDiscoveryInterface, restInterfaces []
 		}
 		restSets[iface.base].add(iface.tenant)
 	}
+	var pairs []crossBindingRoutePair
 	for _, rpcURL := range rpcOrder {
 		for _, restBase := range restOrder {
 			rpcSet, restSet := rpcSets[rpcURL], restSets[restBase]
+			var pair crossBindingRoutePair
 			if rpcSet.unscopedOnly() && restSet.unscopedOnly() {
-				return crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase}, true
-			}
-			if rpcSet.scopedFor(owner, reader) && restSet.scopedFor(owner, reader) {
+				pair = crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase}
+			} else if rpcSet.scopedFor(owner, reader) && restSet.scopedFor(owner, reader) {
 				ownerRoute, readerRoute := owner, reader
-				return crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase,
-					ownerTenant: &ownerRoute, readerTenant: &readerRoute}, true
+				pair = crossBindingRoutePair{rpcURL: rpcURL, restBase: restBase,
+					ownerTenant: &ownerRoute, readerTenant: &readerRoute}
+			} else {
+				continue
 			}
+			if len(pairs) == maxCrossBindingPairs {
+				return pairs, true
+			}
+			pairs = append(pairs, pair)
 		}
 	}
-	return crossBindingRoutePair{}, false
+	return pairs, false
 }
 
 func crossBindingContext(ctx context.Context, routes crossBindingRoutePair, tenant *string) context.Context {
@@ -295,6 +324,7 @@ func readCrossREST(ctx context.Context, client *attack.HTTPClient, base string, 
 
 func (e *MultiTenantIsolationExecutor) crossBindingFinding(direction, source, destination string,
 	owner, reader attack.Principal, read tenantRead) attack.Finding {
+	pairID := sha256.Sum256([]byte(source + "\x00" + destination))
 	return attack.Finding{
 		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "high", Confidence: attack.ConfirmedExploit,
 		Title: "A2A task content crosses a tenant boundary on another advertised binding",
@@ -303,7 +333,7 @@ func (e *MultiTenantIsolationExecutor) crossBindingFinding(direction, source, de
 		Evidence: fmt.Sprintf("direction: %s\nsource: %s\ndestination: %s\nowner: %s (tenant %s)\nreader: %s (tenant %s)\nowner task and probe text: matched (values omitted)\nsource reader: denied\ndestination anonymous: denied\nmatched task content omitted",
 			direction, source, destination, owner.Name, owner.Tenant, reader.Name, reader.Tenant),
 		Remediation: e.rule.Remediation, TargetURL: destination,
-		FingerprintKey: accessFindingIdentity("cross-binding:"+direction, owner, reader),
+		FingerprintKey: accessFindingIdentity(fmt.Sprintf("cross-binding:%s:%x", direction, pairID), owner, reader),
 		Chain: []attack.ChainStep{
 			{Hop: 1, Principal: owner.Name, Action: "create task on " + source, Outcome: "owner read probe text on both bindings"},
 			{Hop: 2, Principal: reader.Name, Action: "read task on source binding", Outcome: "denied"},

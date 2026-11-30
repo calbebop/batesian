@@ -403,10 +403,11 @@ Findings keep the matched access and content location while omitting task IDs
 and probe text. Created task IDs remain in target objects for follow-up.
 
 For a card that advertises both v1.0 JSON-RPC and HTTP+JSON, the rule also
-tests the same task across the first interface pair with matching routes in
-both directions. Scoped pairs need distinct routes on both bindings that match
-the configured tenant labels. The owner task uses its owner's route on both
-bindings; the second-principal control task uses the second principal's route.
+tests the same task across up to four matching interface pairs in advertised order,
+in both directions. Additional pairs are reported as not tested. Scoped pairs
+need distinct routes on both bindings that match the configured tenant labels.
+The owner task uses its owner's route on both bindings; the second-principal
+control task uses the second principal's route.
 A cross-binding finding requires both principals to read their own probe text
 on the source. The owner must read it on the destination, the other principal
 must be denied on the source, and an anonymous destination read must be denied.
@@ -414,6 +415,8 @@ The other principal's destination read must return the owner's task ID and text.
 Single scoped routes, mixed scoped and unscoped routes, missing cross-binding
 owner reads, and unsupported routes are reported as not tested.
 Cross-binding findings omit task IDs and probe text.
+Their SARIF identities include the interface pair, so existing cross-binding
+alerts receive new identities once after this change.
 
 ---
 
