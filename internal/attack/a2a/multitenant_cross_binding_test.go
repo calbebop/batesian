@@ -133,7 +133,7 @@ func crossBindingServer(mode string) *httptest.Server {
 				if !ok || who == "" || who != value.owner && (value.source == "rpc" ||
 					behavior != "rpc-leak" && behavior != "both-leak" && behavior != "wrong-task-id" &&
 						behavior != "wrong-rpc-response-id" &&
-						!(behavior == "reverse-rpc-leak" && who == "A")) {
+						(behavior != "reverse-rpc-leak" || who != "A")) {
 					rpcErr(w, id, -32001, "Task not found")
 					return
 				}
@@ -211,7 +211,7 @@ func crossBindingServer(mode string) *httptest.Server {
 					behavior != "public-rest" && behavior != "rest-leak-redacted-owner" &&
 					behavior != "rest-leak-reader-unusable" && behavior != "wrong-task-id" &&
 					behavior != "wrong-source-denial-id" && behavior != "rest-leak-reverse-owner-unreadable" &&
-					!(behavior == "reverse-rest-leak" && who == "A") && !restLeak) {
+					(behavior != "reverse-rest-leak" || who != "A") && !restLeak) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
