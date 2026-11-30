@@ -56,6 +56,7 @@ func (e *ExtCardExecutor) Execute(ctx context.Context, target string, opts attac
 			strings.Join(incomplete, "; "))
 	}
 	recordPair := func(transport, target string, invalid, anonymous extCardAccess) bool {
+		target = attack.RedactURL(target)
 		var finding attack.Finding
 		rank := 0
 		switch {

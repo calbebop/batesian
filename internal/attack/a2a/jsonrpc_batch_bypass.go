@@ -288,6 +288,7 @@ func a2aRejectedError(version string, rawID, rawError json.RawMessage, requestID
 
 func (e *BatchBypassExecutor) finding(endpoint, shape string, ctrl, test *attack.Response,
 	evidence batchDispatchEvidence, knownTask bool) []attack.Finding {
+	endpoint = attack.RedactURL(endpoint)
 	refusal := "HTTP authentication refusal"
 	if ctrl.IsSuccess() && errMessageIsAuth(ctrl.Body) {
 		refusal = "correlated JSON-RPC authentication error"
@@ -328,6 +329,7 @@ func (e *BatchBypassExecutor) finding(endpoint, shape string, ctrl, test *attack
 
 func (e *BatchBypassExecutor) confirmedFinding(endpoint, shape, location string,
 	ctrl, batch *attack.Response) []attack.Finding {
+	endpoint = attack.RedactURL(endpoint)
 	return []attack.Finding{{
 		RuleID:      e.rule.ID,
 		RuleName:    e.rule.Name,

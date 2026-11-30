@@ -34,6 +34,7 @@ func (e *JWSAlgConfExecutor) Execute(ctx context.Context, target string, opts at
 
 	cardURL := endpoint.AppendPath(vars.BaseURL, "/.well-known/agent-card.json")
 	resp, cardReadReason := fetchCardResponseWithOutcome(ctx, client, cardURL)
+	cardURL = attack.RedactURL(cardURL)
 	if cardReadReason != "" {
 		defer func() {
 			for i := range findings {
