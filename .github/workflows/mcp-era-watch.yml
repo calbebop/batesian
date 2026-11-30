@@ -159,6 +159,41 @@ jobs:
           BATESIAN_LIVE_MCP_ENDPOINT: http://127.0.0.1:7798/mcp
           BATESIAN_LIVE_MCP_SDK: typescript
 
+      - name: Check Events against Everything
+        run: |
+          npm install --prefix "$RUNNER_TEMP/everything" --no-package-lock --ignore-scripts --no-audit --no-fund \
+            @modelcontextprotocol/server-everything@2.4.0
+          PORT=7797 HOST=127.0.0.1 "$RUNNER_TEMP/everything/node_modules/.bin/mcp-server-everything" \
+            streamableHttp > "$RUNNER_TEMP/everything.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          ready=false
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:7797/mcp \
+              -X POST -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              -H 'MCP-Protocol-Version: 2026-07-28' \
+              -H 'Mcp-Method: server/discover' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ci","version":"1"},"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}}' \
+              | jq -e '.result.capabilities.extensions["io.modelcontextprotocol/events"] != null' > /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != true ]; then
+            cat "$RUNNER_TEMP/everything.log"
+            exit 1
+          fi
+
+          go test -tags=integration -run TestEventsConsistency_LiveEverything -v ./internal/attack/mcp/
+        env:
+          BATESIAN_LIVE_MCP_ENDPOINT: http://127.0.0.1:7797/mcp
+          BATESIAN_LIVE_MCP_SDK: everything
+
       - name: Server log
         if: failure()
-        run: cat "$RUNNER_TEMP/mcp-ts-sdk.log"
+        run: |
+          cat "$RUNNER_TEMP/mcp-ts-sdk.log"
+          if [ -f "$RUNNER_TEMP/everything.log" ]; then cat "$RUNNER_TEMP/everything.log"; fi
