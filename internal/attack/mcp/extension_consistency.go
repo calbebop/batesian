@@ -18,6 +18,7 @@ import (
 const (
 	skillsExtension   = "io.modelcontextprotocol/skills"
 	appsExtension     = "io.modelcontextprotocol/ui"
+	eventsExtension   = "io.modelcontextprotocol/events"
 	appsMIME          = "text/html;profile=mcp-app"
 	maxExtensionPages = 2
 	maxExtensionItems = 3
@@ -94,8 +95,16 @@ func (e *ExtensionConsistencyExecutor) Execute(ctx context.Context, target strin
 			incomplete = append(incomplete, fmt.Errorf("%w: Apps advertised no UI reference to verify", attack.ErrInconclusive))
 		}
 	}
+	if _, ok := capabilities[eventsExtension]; ok {
+		f, checked, err := e.checkEvents(ctx, client, session)
+		findings = append(findings, f...)
+		tested = tested || checked
+		if err != nil {
+			incomplete = append(incomplete, err)
+		}
+	}
 	if !tested {
-		incomplete = append(incomplete, fmt.Errorf("%w: no Skills entry or Apps UI reference was available to verify", attack.ErrInconclusive))
+		incomplete = append(incomplete, fmt.Errorf("%w: no Skills entry, Apps UI reference, or Events listing was available to verify", attack.ErrInconclusive))
 	}
 	return findings, errors.Join(incomplete...)
 }

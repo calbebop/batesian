@@ -176,7 +176,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-task-idor-001` | [Task Readable Across Authorization Contexts](#mcp-task-idor-001) | Critical / High | confirmed | CWE-639 / CWE-200 |
 | `mcp-task-access-001` | [MCP Tasks Extension Cross-Principal Access](#mcp-task-access-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-cache-scope-001` | [Public Cache Scope Across Principals](#mcp-cache-scope-001) | Medium | indicator | CWE-524 |
-| `mcp-extension-consistency-001` | [Extension Resource Consistency](#mcp-extension-consistency-001) | Medium / Low | indicator | - |
+| `mcp-extension-consistency-001` | [Extension Consistency](#mcp-extension-consistency-001) | Medium / Low | indicator | - |
 | `mcp-subscription-scope-001` | [Cross-Principal Resource Update](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-mrtr-state-001` | [Cross-Principal Request State Replay](#mcp-mrtr-state-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-response-crossover-001` | [Cross-Client Response Crossover](#mcp-response-crossover-001) | High | confirmed | CWE-362 |
@@ -614,7 +614,7 @@ list pages, and enforce access on each primitive separately.
 
 ### mcp-extension-consistency-001
 
-**Extension Resource Consistency** | Severity: Medium / Low | indicator
+**Extension Consistency** | Severity: Medium / Low | indicator
 
 This read-only check uses the modern `2026-07-28` wire. If the server declares
 the [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills),
@@ -639,6 +639,15 @@ URI, `text/html;profile=mcp-app`, or text/base64 content. A repeated
 absent from `resources/list`, so this rule does not require a listing. It never
 calls tools, loads skill instructions, renders HTML, or evaluates host sandbox
 enforcement. Evidence omits resource URIs and content.
+
+When the server advertises the beta [MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx),
+the rule reads up to four `events/list` pages and sixteen descriptors. It checks
+names, the presence and basic shape of input and payload schemas, and nonempty
+supported delivery modes. A low severity indicator requires the same malformed
+entry on a repeated page read.
+Failed reads, changing entries, repeated cursors, and truncated walks remain
+inconclusive. It does not poll, stream, subscribe, or test event authorization.
+Event names, schemas, and cursor values stay out of findings.
 
 ---
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,6 +102,9 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(f.mode, "skill-") {
 			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/skills": map[string]interface{}{}}
 		}
+		if strings.HasPrefix(f.mode, "event-") {
+			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/events": map[string]interface{}{}}
+		}
 		if f.mode == "skill-no-resources" {
 			delete(caps, "resources")
 		}
@@ -117,6 +121,61 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respond(map[string]interface{}{"resultType": "complete", "skill": skill}, 0)
+	case "events/list":
+		if f.mode == "event-no-list" {
+			respond(nil, -32601)
+			return
+		}
+		f.mu.Lock()
+		reads := 0
+		for _, method := range f.methods {
+			if method == "events/list" {
+				reads++
+			}
+		}
+		f.mu.Unlock()
+		entry := map[string]interface{}{
+			"name": "private-event-name", "delivery": []string{"poll"},
+			"inputSchema":   map[string]interface{}{"type": "object"},
+			"payloadSchema": map[string]interface{}{"type": "object"},
+		}
+		if f.mode == "event-invalid" || f.mode == "event-flaky" && reads == 1 {
+			entry["delivery"] = []string{"poll", "invalid"}
+		}
+		if f.mode == "event-bad-schema" {
+			entry["inputSchema"] = "not a schema"
+		}
+		if f.mode == "event-empty" {
+			respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{}}, 0)
+			return
+		}
+		if f.mode == "event-paged" {
+			if req.Params["cursor"] == "next" {
+				entry["name"] = "second-event-name"
+				respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{entry}}, 0)
+				return
+			}
+			respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{entry}, "nextCursor": "next"}, 0)
+			return
+		}
+		if f.mode == "event-cursor-loop" {
+			respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{entry}, "nextCursor": "again"}, 0)
+			return
+		}
+		if f.mode == "event-many" {
+			entries := make([]interface{}, 17)
+			for i := range entries {
+				copy := map[string]interface{}{}
+				for key, value := range entry {
+					copy[key] = value
+				}
+				copy["name"] = fmt.Sprintf("event-%d", i)
+				entries[i] = copy
+			}
+			respond(map[string]interface{}{"resultType": "complete", "events": entries}, 0)
+			return
+		}
+		respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{entry}}, 0)
 	case "tools/list":
 		tools := []interface{}{}
 		if (strings.HasPrefix(f.mode, "app-") || f.mode == "skill-app-empty") && f.appsCap {
@@ -178,6 +237,15 @@ func TestExtensionConsistency(t *testing.T) {
 		{"app-scheme", true, false},
 		{"app-uri", true, false},
 		{"app-flaky", false, false},
+		{"event-valid", false, false},
+		{"event-empty", false, false},
+		{"event-paged", false, false},
+		{"event-invalid", true, false},
+		{"event-bad-schema", true, false},
+		{"event-flaky", false, true},
+		{"event-no-list", false, true},
+		{"event-cursor-loop", false, true},
+		{"event-many", false, true},
 		{"empty", false, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -201,9 +269,13 @@ func TestExtensionConsistency(t *testing.T) {
 				if method == "tools/call" || method == "resources/list" {
 					t.Fatalf("unexpected method %q", method)
 				}
+				if strings.HasPrefix(method, "events/") && method != "events/list" {
+					t.Fatalf("unexpected Events method %q", method)
+				}
 			}
 			for _, finding := range findings {
-				if strings.Contains(finding.Evidence, "skill://") || strings.Contains(finding.Evidence, "ui://") || strings.Contains(finding.Evidence, "<main>") {
+				if strings.Contains(finding.Evidence, "skill://") || strings.Contains(finding.Evidence, "ui://") ||
+					strings.Contains(finding.Evidence, "<main>") || strings.Contains(finding.Evidence, "private-event-name") {
 					t.Fatalf("resource content or URI leaked in evidence: %q", finding.Evidence)
 				}
 			}
