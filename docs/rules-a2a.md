@@ -404,8 +404,10 @@ and probe text. Created task IDs remain in target objects for follow-up.
 
 For a card that advertises both v1.0 JSON-RPC and HTTP+JSON, the rule also
 tests the same task across up to four matching interface pairs in advertised order,
-in both directions. Additional pairs are reported as not tested. Scoped pairs
-need distinct routes on both bindings that match the configured tenant labels.
+with both bindings and both principal ownership directions. A finding from one
+direction is retained when another is incomplete. Additional pairs are reported
+as not tested. Scoped pairs need distinct routes on both bindings that match
+the configured tenant labels.
 The owner task uses its owner's route on both bindings; the second-principal
 control task uses the second principal's route.
 A cross-binding finding requires both principals to read their own probe text
