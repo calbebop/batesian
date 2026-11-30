@@ -16,9 +16,10 @@ import (
 
 func crossBindingServer(mode string) *httptest.Server {
 	type task struct{ owner, source, marker string }
-	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
+	behavior := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(mode, "query-routes-"), "scoped-"), "routed-")
 	scoped := strings.HasPrefix(mode, "scoped-")
 	routed := strings.HasPrefix(mode, "routed-")
+	queryRoutes := strings.HasPrefix(mode, "query-routes-")
 	if behavior == "mismatched" || strings.HasPrefix(behavior, "ambiguous-") {
 		behavior = "rest-leak"
 	}
@@ -44,6 +45,10 @@ func crossBindingServer(mode string) *httptest.Server {
 		if r.URL.Path == "/.well-known/agent-card.json" {
 			restInterface := map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}
 			rpcInterface := map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+			if queryRoutes {
+				rpcInterface["url"] += "?token=route-private-key"
+				restInterface["url"] += "?token=route-private-key"
+			}
 			interfaces := []any{rpcInterface, restInterface}
 			if scoped {
 				rpcInterface["tenant"] = "scope-a"
@@ -285,6 +290,8 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"multi-rest-both-leak", 4, false},
 		{"multi-rest-first-unsupported", 2, true},
 		{"multi-rest-over-cap", 2, true},
+		{"query-routes-rest-leak", 2, false},
+		{"query-routes-unsupported-rest", 0, true},
 		{"unsupported-rest", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -295,6 +302,9 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 			if len(findings) != tc.findings || errors.Is(err, attack.ErrInconclusive) != tc.inconclusive ||
 				err != nil && !tc.inconclusive {
 				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			if strings.HasPrefix(tc.mode, "query-routes-") && strings.Contains(fmt.Sprint(findings, err), "route-private-key") {
+				t.Fatalf("route query leaked into scan output: findings=%+v err=%v", findings, err)
 			}
 			assertUniqueFindingIdentities(t, findings)
 			for _, finding := range findings {
