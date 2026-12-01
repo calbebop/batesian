@@ -95,7 +95,21 @@ func (e *ExtensionConsistencyExecutor) Execute(ctx context.Context, target strin
 			incomplete = append(incomplete, fmt.Errorf("%w: Apps advertised no UI reference to verify", attack.ErrInconclusive))
 		}
 	}
-	if _, ok := capabilities[eventsExtension]; ok {
+	if settings, ok := capabilities[eventsExtension]; ok {
+		if issue := eventSettingsIssue(settings); issue != "" {
+			fresh, discovered, _ := discoverModernWithCaps(ctx, client, session.Endpoint, extensionClientCapabilities())
+			repeated, present := extensionObject(fresh.RawInit)[eventsExtension]
+			if discovered && present && eventSettingsIssue(repeated) == issue {
+				finding := e.finding(session.Endpoint, "low", "MCP Events advertises invalid settings",
+					"The server repeatedly advertised Events with settings that do not match the extension's required shape.",
+					"server/discover repeated; Events "+issue+"; settings value omitted")
+				finding.FingerprintKey = "events:settings:" + issue
+				findings = append(findings, finding)
+				tested = true
+			} else {
+				incomplete = append(incomplete, fmt.Errorf("%w: Events settings changed during verification", attack.ErrInconclusive))
+			}
+		}
 		f, checked, err := e.checkEvents(ctx, client, session)
 		findings = append(findings, f...)
 		tested = tested || checked

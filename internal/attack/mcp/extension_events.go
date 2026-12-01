@@ -37,15 +37,28 @@ func (e *ExtensionConsistencyExecutor) checkEvents(ctx context.Context, client *
 		}
 		items, ok := list["events"].([]interface{})
 		if !ok {
-			incomplete = append(incomplete, fmt.Errorf("%w: events/list omitted its events array", attack.ErrInconclusive))
+			repeat, repeatErr := extensionCall(ctx, client, session, 400+page, "events/list", params, true)
+			if repeatErr == nil {
+				if _, present := repeat["events"].([]interface{}); !present {
+					finding := e.finding(session.Endpoint, "low", "MCP Events listing omits its events array",
+						"The server advertises Events, but repeated events/list results omit the required events array.",
+						fmt.Sprintf("events/list page %d: required events array missing; event data omitted", page+1))
+					finding.FingerprintKey = "events:list:missing-events"
+					findings = append(findings, finding)
+					checked = true
+					return findings, checked, errors.Join(incomplete...)
+				}
+			}
+			incomplete = append(incomplete, fmt.Errorf("%w: events/list omitted its events array or changed during verification", attack.ErrInconclusive))
 			return findings, checked, errors.Join(incomplete...)
 		}
 		checked = true
 		issues := make(map[int]string)
+		entryCapReached := false
 		for index, value := range items {
 			if itemsChecked == maxEventItems {
-				incomplete = append(incomplete, fmt.Errorf("%w: Events listing exceeded the entry cap", attack.ErrInconclusive))
-				return findings, checked, errors.Join(incomplete...)
+				entryCapReached = true
+				break
 			}
 			itemsChecked++
 			issue := eventDescriptorIssue(value)
@@ -72,6 +85,10 @@ func (e *ExtensionConsistencyExecutor) checkEvents(ctx context.Context, client *
 				}
 			}
 		}
+		if entryCapReached {
+			incomplete = append(incomplete, fmt.Errorf("%w: Events listing exceeded the entry cap", attack.ErrInconclusive))
+			return findings, checked, errors.Join(incomplete...)
+		}
 		next, present := list["nextCursor"]
 		if !present {
 			return findings, checked, errors.Join(incomplete...)
@@ -89,6 +106,19 @@ func (e *ExtensionConsistencyExecutor) checkEvents(ctx context.Context, client *
 	}
 	incomplete = append(incomplete, fmt.Errorf("%w: Events listing exceeded the page cap", attack.ErrInconclusive))
 	return findings, checked, errors.Join(incomplete...)
+}
+
+func eventSettingsIssue(value interface{}) string {
+	settings, ok := value.(map[string]interface{})
+	if !ok {
+		return "settings are not an object"
+	}
+	if listChanged, present := settings["listChanged"]; present {
+		if _, ok := listChanged.(bool); !ok {
+			return "listChanged is not a boolean"
+		}
+	}
+	return ""
 }
 
 func eventDescriptorIssue(value interface{}) string {
