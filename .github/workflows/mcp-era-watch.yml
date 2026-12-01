@@ -187,7 +187,7 @@ jobs:
             exit 1
           fi
 
-          go test -tags=integration -run TestEventsConsistency_LiveEverything -v ./internal/attack/mcp/
+          go test -tags=integration -run 'TestEvents(Consistency|Header)_LiveEverything' -v ./internal/attack/mcp/
         env:
           BATESIAN_LIVE_MCP_ENDPOINT: http://127.0.0.1:7797/mcp
           BATESIAN_LIVE_MCP_SDK: everything

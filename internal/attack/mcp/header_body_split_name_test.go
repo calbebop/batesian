@@ -283,6 +283,120 @@ func TestSplit_AdvertisedNameBearingMethodNotImplementedIsIncomplete(t *testing.
 	}
 }
 
+func TestSplit_EventsPollNameHeader(t *testing.T) {
+	type pollCall struct{ name, header string }
+	for _, tc := range []struct {
+		mode       string
+		findings   int
+		incomplete bool
+		polls      int
+	}{
+		{"strict", 0, false, 2},
+		{"ignores", 1, false, 2},
+		{"not-implemented", 0, true, 1},
+		{"generic-error", 0, true, 1},
+		{"unexpected-result", 0, true, 1},
+		{"unadvertised", 0, false, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			calls := make(chan pollCall, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]interface{}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				method, _ := body["method"].(string)
+				id := body["id"]
+				w.Header().Set("Content-Type", "application/json")
+				writeError := func(status, code int) {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"jsonrpc": "2.0", "id": id,
+						"error": map[string]interface{}{"code": code, "message": "error"},
+					})
+				}
+				writeResult := func(result map[string]interface{}) {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"jsonrpc": "2.0", "id": id, "result": result,
+					})
+				}
+				if method == "initialize" {
+					writeError(http.StatusBadRequest, -32022)
+					return
+				}
+				params, _ := body["params"].(map[string]interface{})
+				meta, _ := params["_meta"].(map[string]interface{})
+				if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" ||
+					meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" ||
+					r.Header.Get("Mcp-Method") != method {
+					writeError(http.StatusBadRequest, -32020)
+					return
+				}
+				switch method {
+				case "server/discover":
+					caps := map[string]interface{}{"tools": map[string]interface{}{}}
+					if tc.mode != "unadvertised" {
+						caps["extensions"] = map[string]interface{}{
+							"io.modelcontextprotocol/events": map[string]interface{}{},
+						}
+					}
+					writeResult(map[string]interface{}{
+						"resultType": "complete", "supportedVersions": []string{"2026-07-28"}, "capabilities": caps,
+					})
+				case "tools/list":
+					writeResult(map[string]interface{}{"resultType": "complete", "tools": []interface{}{}})
+				case "events/poll":
+					name, _ := params["name"].(string)
+					header := r.Header.Get("Mcp-Name")
+					calls <- pollCall{name, header}
+					arguments, argsOK := params["arguments"].(map[string]interface{})
+					_, hasCursor := params["cursor"]
+					if !strings.HasPrefix(name, "batesian-missing-event-") ||
+						!hasCursor || params["cursor"] != nil || !argsOK || len(arguments) != 0 {
+						t.Errorf("unsafe Events control params: %+v", params)
+					}
+					if tc.mode == "strict" && header != name {
+						writeError(http.StatusBadRequest, -32020)
+						return
+					}
+					switch tc.mode {
+					case "not-implemented":
+						writeError(http.StatusOK, -32601)
+					case "generic-error":
+						writeError(http.StatusOK, -32002)
+					case "unexpected-result":
+						writeResult(map[string]interface{}{"resultType": "complete", "events": []interface{}{}})
+					default:
+						writeError(http.StatusOK, -32023)
+					}
+				default:
+					writeError(http.StatusOK, -32601)
+				}
+			}))
+			defer server.Close()
+
+			findings, err := runSplitRule(t, server)
+			if len(findings) != tc.findings || errors.Is(err, attack.ErrInconclusive) != tc.incomplete {
+				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			if len(calls) != tc.polls {
+				t.Fatalf("events/poll calls=%d, want %d", len(calls), tc.polls)
+			}
+			if tc.polls == 2 {
+				matched, mismatched := <-calls, <-calls
+				if matched.name != mismatched.name || matched.header != matched.name ||
+					mismatched.header != matched.name+"-different" {
+					t.Fatalf("name comparison was not controlled: matched=%+v mismatched=%+v", matched, mismatched)
+				}
+			}
+			if tc.findings == 1 {
+				if findings[0].FingerprintKey != "name:events/poll" ||
+					strings.Contains(findings[0].Evidence, "batesian-missing-event-") {
+					t.Fatalf("Events finding identity or evidence: %+v", findings[0])
+				}
+			}
+		})
+	}
+}
+
 // caseFoldServer validates the Mcp-Method value but compares it case-insensitively,
 // which the binding forbids: header names are case-insensitive, header VALUES are not.
 func caseFoldServer(t *testing.T, failFold bool) *httptest.Server {

@@ -142,8 +142,8 @@ target reports exactly what it reported before, with no suffix.
 
 A modern request carries no session: the protocol version and client capabilities
 travel in `params._meta`, the version is mirrored into `MCP-Protocol-Version`,
-and the method into `Mcp-Method`. For `tools/call`, `prompts/get` and
-`resources/read`, the named subject is mirrored into `Mcp-Name`. The HTTP
+and the method into `Mcp-Method`. For named tool, prompt, resource, task and
+Events requests, the subject is mirrored into `Mcp-Name`. The HTTP
 headers are required; missing or mismatched routing headers and missing
 request metadata are distinct protocol errors.
 
@@ -830,6 +830,13 @@ mismatch is rejected, it also tests a case-folded method value. For advertised
 resources and prompts, it compares matching and mismatched `Mcp-Name` values on
 a nonexistent read-only subject and reports each affected method. It never
 invokes a tool.
+
+When the server advertises the beta Events extension, the rule also compares
+`Mcp-Name` on `events/poll` using a random nonexistent event name, empty
+arguments, and a null cursor. A `-32023` NotFound response establishes that
+the matching request reached the method. Unexpected results or other errors
+leave this check inconclusive. Batesian does not request a known event type or
+include the generated name in findings.
 
 An accepted mismatch is a **protocol indicator**. The scan does not establish
 that a gateway uses the header for authorization or routing. A generic error,
