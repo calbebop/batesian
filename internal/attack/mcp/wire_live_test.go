@@ -4,7 +4,10 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -139,5 +142,56 @@ func TestEventsConsistency_LiveEverything(t *testing.T) {
 	findings, err := executor.Execute(context.Background(), endpoint, attack.Options{TimeoutSeconds: 20})
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("Events consistency: findings=%v, err=%v", findings, err)
+	}
+}
+
+func TestEventsHeader_LiveEverything(t *testing.T) {
+	if os.Getenv("BATESIAN_LIVE_MCP_SDK") != "everything" {
+		t.Skip("requires the Everything server")
+	}
+
+	endpoint := liveEndpoint(t)
+	client := liveClient()
+	session, ok, err := discoverModernWithCaps(context.Background(), client, endpoint, extensionClientCapabilities())
+	if err != nil || !ok {
+		t.Fatalf("modern discovery: %v", err)
+	}
+	if _, advertised := extensionObject(session.RawInit)[eventsExtension]; !advertised {
+		t.Fatal("Everything did not advertise Events")
+	}
+	nonce, err := randomHex(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "batesian-missing-event-" + nonce
+	params := map[string]interface{}{"name": name, "arguments": map[string]interface{}{}, "cursor": nil}
+	for _, tc := range []struct {
+		shape  func(map[string]string)
+		status int
+		code   int
+	}{
+		{nil, http.StatusOK, -32023},
+		// Everything 2.4.0 documents its missing Events Mcp-Name validation.
+		{func(h map[string]string) { h["Mcp-Name"] = name + "-different" }, http.StatusOK, -32023},
+	} {
+		resp, err := session.postShaping(context.Background(), client, 311, "events/poll", params, tc.shape)
+		if err != nil || resp == nil {
+			t.Fatalf("events/poll: %v", err)
+		}
+		body, parsed := parseResponseBody(resp.Body)
+		if !parsed || !matchesRPCID(body, 311) || !validRPCError(body) || resp.StatusCode != tc.status ||
+			rpcErrorCode(body["error"].(map[string]interface{})["code"]) != tc.code {
+			t.Fatalf("events/poll response: HTTP %d, %s", resp.StatusCode, resp.BodyString())
+		}
+	}
+
+	executor := NewHeaderBodySplitExecutor(attack.RuleContext{ID: "mcp-header-body-split-001"})
+	findings, err := executor.Execute(context.Background(), endpoint, attack.Options{TimeoutSeconds: 20})
+	if err != nil && !errors.Is(err, attack.ErrInconclusive) {
+		t.Fatalf("header check: %v", err)
+	}
+	if len(findings) != 1 || findings[0].FingerprintKey != "name:events/poll" ||
+		findings[0].Confidence != attack.RiskIndicator || strings.Contains(findings[0].Evidence, "batesian-missing-event-") {
+		t.Fatalf("Events header indicator: findings=%+v err=%v", findings, err)
 	}
 }

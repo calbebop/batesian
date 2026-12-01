@@ -25,6 +25,20 @@ type captured struct {
 	methHdr  string
 }
 
+func TestEventsRequestsMirrorName(t *testing.T) {
+	session := mcpSession{Era: EraModern}
+	for _, method := range []string{"events/poll", "events/stream", "events/subscribe", "events/unsubscribe"} {
+		headers, _ := session.request(1, method, map[string]interface{}{"name": "sample.event"})
+		if got := headers["Mcp-Name"]; got != "sample.event" {
+			t.Errorf("%s Mcp-Name = %q", method, got)
+		}
+	}
+	headers, _ := session.request(1, "events/list", nil)
+	if got := headers["Mcp-Name"]; got != "" {
+		t.Errorf("events/list should not carry Mcp-Name, got %q", got)
+	}
+}
+
 // wireServer records what it receives and answers as the requested eras allow.
 // serveLegacy and serveModern decide which wires exist, so a dual-era server, a
 // legacy-only one and a modern-only one are all expressible.

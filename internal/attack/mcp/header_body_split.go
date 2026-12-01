@@ -190,11 +190,13 @@ type nameBearingProbe struct {
 	method     string
 	field      string
 	capability string
+	extension  bool
 }
 
 var nameBearingProbes = []nameBearingProbe{
-	{"resources/read", "uri", "resources"},
-	{"prompts/get", "name", "prompts"},
+	{"resources/read", "uri", "resources", false},
+	{"prompts/get", "name", "prompts", false},
+	{"events/poll", "name", eventsExtension, true},
 }
 
 // probeName compares matching and mismatched Mcp-Name reads.
@@ -202,10 +204,27 @@ func (e *HeaderBodySplitExecutor) probeName(ctx context.Context, client *attack.
 	session mcpSession) (findings []attack.Finding, tested bool, blocked string) {
 	var incomplete []string
 	for _, np := range nameBearingProbes {
-		if !session.ServerSupports(np.capability) {
+		supported := session.ServerSupports(np.capability)
+		if np.extension {
+			_, supported = extensionObject(session.RawInit)[np.capability]
+		}
+		if !supported {
 			continue
 		}
-		params := map[string]interface{}{np.field: nameProbeSubject}
+		subject := nameProbeSubject
+		if np.method == "events/poll" {
+			nonce, err := randomHex(16)
+			if err != nil {
+				incomplete = append(incomplete, "could not create a random Events control name")
+				continue
+			}
+			subject = "batesian-missing-event-" + nonce
+		}
+		params := map[string]interface{}{np.field: subject}
+		if np.method == "events/poll" {
+			params["arguments"] = map[string]interface{}{}
+			params["cursor"] = nil
+		}
 
 		control := e.nameVerdict(ctx, client, session, np, params, nil)
 		switch control {
@@ -213,12 +232,16 @@ func (e *HeaderBodySplitExecutor) probeName(ctx context.Context, client *attack.
 			incomplete = append(incomplete, "the server advertised "+np.capability+" but "+np.method+" returned method not found")
 			continue
 		case nameUndetermined, nameRejected:
-			incomplete = append(incomplete, "matching "+np.method+" control did not reach the named subject")
+			reason := "matching " + np.method + " control did not reach the named subject"
+			if np.method == "events/poll" {
+				reason = "matching events/poll control did not return NotFound for the random event"
+			}
+			incomplete = append(incomplete, reason)
 			continue
 		}
 
 		mismatched := e.nameVerdict(ctx, client, session, np, params, func(h map[string]string) {
-			h["Mcp-Name"] = nameProbeSubject + "-different"
+			h["Mcp-Name"] = subject + "-different"
 		})
 		switch mismatched {
 		case nameRejected:
@@ -260,6 +283,9 @@ func (e *HeaderBodySplitExecutor) nameVerdict(ctx context.Context, client *attac
 		return nameUndetermined
 	}
 	if resp.IsSuccess() && validRPCResult(body) {
+		if np.method == "events/poll" {
+			return nameUndetermined
+		}
 		// A result for a subject that does not exist is odd, but it is still the
 		// server acting on the body rather than rejecting the header.
 		return nameDispatched
@@ -276,6 +302,9 @@ func (e *HeaderBodySplitExecutor) nameVerdict(ctx context.Context, client *attac
 	}
 	if code == mcpMethodNotFound {
 		return nameNotImplemented
+	}
+	if np.method == "events/poll" && code == -32023 {
+		return nameDispatched
 	}
 	message, _ := body["error"].(map[string]interface{})["message"].(string)
 	if strings.Contains(strings.ToLower(message), "not found") && strings.Contains(message, nameProbeSubject) {

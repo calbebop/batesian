@@ -41,13 +41,17 @@ import (
 //
 // Task methods also carry Mcp-Name for routing by task ID.
 var nameBearingMethods = map[string]string{
-	"tools/call":     "name",
-	"prompts/get":    "name",
-	"resources/read": "uri",
-	"skills/get":     "uri",
-	"tasks/get":      "taskId",
-	"tasks/update":   "taskId",
-	"tasks/cancel":   "taskId",
+	"tools/call":         "name",
+	"prompts/get":        "name",
+	"resources/read":     "uri",
+	"skills/get":         "uri",
+	"tasks/get":          "taskId",
+	"tasks/update":       "taskId",
+	"tasks/cancel":       "taskId",
+	"events/poll":        "name",
+	"events/stream":      "name",
+	"events/subscribe":   "name",
+	"events/unsubscribe": "name",
 }
 
 const headerMismatchCode = -32020
