@@ -106,7 +106,26 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/skills": map[string]interface{}{}}
 		}
 		if strings.HasPrefix(f.mode, "event-") && eventsClient {
-			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/events": map[string]interface{}{}}
+			var settings interface{} = map[string]interface{}{}
+			switch f.mode {
+			case "event-settings-not-object":
+				settings = "private-setting-value"
+			case "event-settings-listchanged":
+				settings = map[string]interface{}{"listChanged": "private-setting-value"}
+			case "event-settings-flaky":
+				f.mu.Lock()
+				discovers := 0
+				for _, method := range f.methods {
+					if method == "server/discover" {
+						discovers++
+					}
+				}
+				f.mu.Unlock()
+				if discovers == 1 {
+					settings = "private-setting-value"
+				}
+			}
+			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/events": settings}
 		}
 		if f.mode == "skill-no-resources" {
 			delete(caps, "resources")
@@ -141,6 +160,10 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.mu.Unlock()
+		if f.mode == "event-no-array" || f.mode == "event-no-array-flaky" && reads == 1 {
+			respond(map[string]interface{}{"resultType": "complete"}, 0)
+			return
+		}
 		entry := map[string]interface{}{
 			"name": "private-event-name", "delivery": []string{"poll"},
 			"inputSchema":   map[string]interface{}{"type": "object"},
@@ -169,7 +192,7 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			respond(map[string]interface{}{"resultType": "complete", "events": []interface{}{entry}, "nextCursor": "again"}, 0)
 			return
 		}
-		if f.mode == "event-many" {
+		if f.mode == "event-many" || f.mode == "event-many-invalid" {
 			entries := make([]interface{}, 17)
 			for i := range entries {
 				copy := map[string]interface{}{}
@@ -178,6 +201,9 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				copy["name"] = fmt.Sprintf("event-%d", i)
 				entries[i] = copy
+			}
+			if f.mode == "event-many-invalid" {
+				entries[0].(map[string]interface{})["delivery"] = []string{"invalid"}
 			}
 			respond(map[string]interface{}{"resultType": "complete", "events": entries}, 0)
 			return
@@ -251,8 +277,14 @@ func TestExtensionConsistency(t *testing.T) {
 		{"event-bad-schema", true, false},
 		{"event-flaky", false, true},
 		{"event-no-list", false, true},
+		{"event-no-array", true, false},
+		{"event-no-array-flaky", false, true},
+		{"event-settings-not-object", true, false},
+		{"event-settings-listchanged", true, false},
+		{"event-settings-flaky", false, true},
 		{"event-cursor-loop", false, true},
 		{"event-many", false, true},
+		{"event-many-invalid", true, true},
 		{"empty", false, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -282,7 +314,8 @@ func TestExtensionConsistency(t *testing.T) {
 			}
 			for _, finding := range findings {
 				if strings.Contains(finding.Evidence, "skill://") || strings.Contains(finding.Evidence, "ui://") ||
-					strings.Contains(finding.Evidence, "<main>") || strings.Contains(finding.Evidence, "private-event-name") {
+					strings.Contains(finding.Evidence, "<main>") || strings.Contains(finding.Evidence, "private-event-name") ||
+					strings.Contains(finding.Evidence, "private-setting-value") {
 					t.Fatalf("resource content or URI leaked in evidence: %q", finding.Evidence)
 				}
 			}
