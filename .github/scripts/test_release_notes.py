@@ -7,6 +7,14 @@ from release_notes import extract_notes
 
 
 class ReleaseNotesTests(unittest.TestCase):
+    def test_v182_section_covers_current_catalog(self):
+        changelog = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        notes = extract_notes(changelog.read_text(encoding="utf-8"), "v1.8.2")
+        self.assertIn("63 rules", notes)
+        self.assertIn("22 A2A and 41 MCP", notes)
+        self.assertIn("v1.8.1...v1.8.2", notes)
+        self.assertNotIn("The v1.8.0 tag", notes)
+
     def test_v181_section_covers_v18_update(self):
         changelog = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
         notes = extract_notes(changelog.read_text(encoding="utf-8"), "v1.8.1")

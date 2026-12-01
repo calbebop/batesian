@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.8.2
+
+[Compare with v1.8.1](https://github.com/calbebop/batesian/compare/v1.8.1...v1.8.2).
+
+The catalog has 63 rules, up from 48 in v1.8.1: 22 A2A and 41 MCP.
+
+### New rules
+
+- A2A: scoped gRPC task access, push configuration lifecycle access, and task subscription scope.
+- MCP authorization and isolation: cross-principal cache scope, resource subscriptions, task access, session binding, request-state replay, and response crossover.
+- MCP implementation boundaries: Skills and Apps extension consistency, Fetch robots path and redirect enforcement, filesystem path suffixes and symlink metadata, and JSON-RPC method key aliases.
+
+### Coverage and findings
+
+- A2A task, push, and subscription probes cover more advertised bindings and check cross-principal access in both directions. An explicit expected-denial policy can confirm access violations when ownership cannot be inferred from responses alone.
+- MCP probes cover current Tasks and Events extensions, OAuth audience and metadata boundaries, session lifecycle, and reference-server advisories. Optional probes for filesystem, Fetch, and resource subscriptions require operator-supplied test inputs.
+- Findings more consistently distinguish confirmed behavior from incomplete checks. Reports redact probe secrets, task content, handles, and sensitive URLs; SARIF fingerprints remain stable for repeated subjects.
+- Scan budgets can limit total execution time while preserving partial coverage in results.
+
+### Compatibility and release checks
+
+- Protocol checks cover A2A JSON-RPC, HTTP+JSON, and gRPC bindings and MCP legacy and stateless transports, including current SDK and conformance fixtures.
+- Release verification checks snapshot archives and SBOMs before tagging. CI also tests the pinned Cosign installer without signing or publishing.
+
 ## v1.8.1
 
 The v1.8.0 tag produced a draft but was not published. v1.8.1 includes the full
