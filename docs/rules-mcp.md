@@ -642,12 +642,14 @@ enforcement. Evidence omits resource URIs and content.
 
 When the server advertises the beta [MCP Events extension](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx),
 the rule reads up to four `events/list` pages and sixteen descriptors. It checks
-names, the presence and basic shape of input and payload schemas, and nonempty
-supported delivery modes. A low severity indicator requires the same malformed
-entry on a repeated page read.
-Failed reads, changing entries, repeated cursors, and truncated walks remain
-inconclusive. It does not poll, stream, subscribe, or test event authorization.
-Event names, schemas, and cursor values stay out of findings.
+the advertised settings, names, the presence and basic shape of input and
+payload schemas, and nonempty supported delivery modes. A low severity
+indicator requires repeated invalid settings, a missing `events` array, or the
+same malformed descriptor on a repeated page read. Findings from checked
+entries survive a listing that exceeds the entry cap. Failed reads, changing
+entries, repeated cursors, and unexamined entries remain inconclusive. It does
+not poll, stream, subscribe, or test event authorization. Settings values,
+event names, schemas, and cursor values stay out of findings.
 
 ---
 
