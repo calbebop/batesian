@@ -87,7 +87,7 @@ func TestSkillsIntegrity_LiveTypeScriptSDK(t *testing.T) {
 
 	endpoint := liveEndpoint(t)
 	client := liveClient()
-	session, ok, err := discoverModernWithCaps(context.Background(), client, endpoint, appsClientCapabilities())
+	session, ok, err := discoverModernWithCaps(context.Background(), client, endpoint, extensionClientCapabilities())
 	if err != nil || !ok {
 		t.Fatalf("modern discovery: %v", err)
 	}
@@ -104,5 +104,40 @@ func TestSkillsIntegrity_LiveTypeScriptSDK(t *testing.T) {
 	findings, err := executor.Execute(context.Background(), endpoint, attack.Options{TimeoutSeconds: 20})
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("Skills integrity: findings=%v, err=%v", findings, err)
+	}
+}
+
+func TestEventsConsistency_LiveEverything(t *testing.T) {
+	if os.Getenv("BATESIAN_LIVE_MCP_SDK") != "everything" {
+		t.Skip("requires the Everything server")
+	}
+
+	endpoint := liveEndpoint(t)
+	client := liveClient()
+	session, ok, err := discoverModernWithCaps(context.Background(), client, endpoint, extensionClientCapabilities())
+	if err != nil || !ok {
+		t.Fatalf("modern discovery: %v", err)
+	}
+	if _, advertised := extensionObject(session.RawInit)[eventsExtension]; !advertised {
+		t.Fatal("Everything did not advertise Events")
+	}
+	list, err := extensionCall(context.Background(), client, session, 301, "events/list", nil, true)
+	if err != nil {
+		t.Fatalf("events/list: %v", err)
+	}
+	entries, ok := list["events"].([]interface{})
+	if !ok || len(entries) < 2 {
+		t.Fatalf("expected at least two event types, got %d", len(entries))
+	}
+	for _, entry := range entries {
+		if issue := eventDescriptorIssue(entry); issue != "" {
+			t.Fatalf("Everything event descriptor: %s", issue)
+		}
+	}
+
+	executor := NewExtensionConsistencyExecutor(attack.RuleContext{ID: "mcp-extension-consistency-001"})
+	findings, err := executor.Execute(context.Background(), endpoint, attack.Options{TimeoutSeconds: 20})
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("Events consistency: findings=%v, err=%v", findings, err)
 	}
 }

@@ -35,6 +35,9 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta, _ := req.Params["_meta"].(map[string]interface{})
+	clientCaps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]interface{})
+	clientExtensions, _ := clientCaps["extensions"].(map[string]interface{})
+	_, eventsClient := clientExtensions["io.modelcontextprotocol/events"]
 	if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || r.Header.Get("Mcp-Method") != req.Method ||
 		meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" {
 		http.Error(w, "bad MCP headers", http.StatusBadRequest)
@@ -102,7 +105,7 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(f.mode, "skill-") {
 			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/skills": map[string]interface{}{}}
 		}
-		if strings.HasPrefix(f.mode, "event-") {
+		if strings.HasPrefix(f.mode, "event-") && eventsClient {
 			caps["extensions"] = map[string]interface{}{"io.modelcontextprotocol/events": map[string]interface{}{}}
 		}
 		if f.mode == "skill-no-resources" {
@@ -122,6 +125,10 @@ func (f *extensionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(map[string]interface{}{"resultType": "complete", "skill": skill}, 0)
 	case "events/list":
+		if !eventsClient {
+			respond(nil, -32601)
+			return
+		}
 		if f.mode == "event-no-list" {
 			respond(nil, -32601)
 			return

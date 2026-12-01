@@ -27,7 +27,7 @@ func (e *ExtensionConsistencyExecutor) checkEvents(ctx context.Context, client *
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		list, err := extensionCall(ctx, client, session, 300+page, "events/list", params, false)
+		list, err := extensionCall(ctx, client, session, 300+page, "events/list", params, true)
 		if err != nil {
 			return findings, checked, errors.Join(append(incomplete, err)...)
 		}
@@ -54,7 +54,7 @@ func (e *ExtensionConsistencyExecutor) checkEvents(ctx context.Context, client *
 			}
 		}
 		if len(issues) > 0 {
-			repeat, repeatErr := extensionCall(ctx, client, session, 400+page, "events/list", params, false)
+			repeat, repeatErr := extensionCall(ctx, client, session, 400+page, "events/list", params, true)
 			repeated, ok := repeat["events"].([]interface{})
 			if repeatErr != nil || !ok || len(repeated) != len(items) {
 				incomplete = append(incomplete, fmt.Errorf("%w: Events listing changed during verification", attack.ErrInconclusive))

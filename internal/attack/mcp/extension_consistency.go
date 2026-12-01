@@ -46,7 +46,7 @@ func (e *ExtensionConsistencyExecutor) Execute(ctx context.Context, target strin
 	client := attack.NewHTTPClient(opts, vars)
 	var session mcpSession
 	for _, endpoint := range modernDiscoveryEndpoints(vars.BaseURL, "") {
-		candidate, ok, _ := discoverModernWithCaps(ctx, client, endpoint, appsClientCapabilities())
+		candidate, ok, _ := discoverModernWithCaps(ctx, client, endpoint, extensionClientCapabilities())
 		if ok {
 			session = candidate
 			break
@@ -61,7 +61,7 @@ func (e *ExtensionConsistencyExecutor) Execute(ctx context.Context, target strin
 	tested := false
 	if _, ok := capabilities[skillsExtension]; ok {
 		if !session.ServerSupports("resources") {
-			fresh, ok, _ := discoverModernWithCaps(ctx, client, session.Endpoint, appsClientCapabilities())
+			fresh, ok, _ := discoverModernWithCaps(ctx, client, session.Endpoint, extensionClientCapabilities())
 			if ok {
 				_, stillSkills := extensionObject(fresh.RawInit)[skillsExtension]
 				if stillSkills && !fresh.ServerSupports("resources") {
@@ -120,24 +120,27 @@ func extensionObject(raw []byte) map[string]interface{} {
 	return extensions
 }
 
-func appsClientCapabilities() map[string]interface{} {
+func extensionClientCapabilities() map[string]interface{} {
 	return map[string]interface{}{
-		"extensions": map[string]interface{}{appsExtension: map[string]interface{}{"mimeTypes": []string{appsMIME}}},
+		"extensions": map[string]interface{}{
+			appsExtension:   map[string]interface{}{"mimeTypes": []string{appsMIME}},
+			eventsExtension: map[string]interface{}{},
+		},
 	}
 }
 
 func extensionCall(ctx context.Context, client *attack.HTTPClient, session mcpSession, id int, method string,
-	params map[string]interface{}, appsClient bool) (map[string]interface{}, error) {
-	return extensionCallWithLimit(ctx, client, session, id, method, params, appsClient, 0)
+	params map[string]interface{}, extensionClient bool) (map[string]interface{}, error) {
+	return extensionCallWithLimit(ctx, client, session, id, method, params, extensionClient, 0)
 }
 
 func extensionCallWithLimit(ctx context.Context, client *attack.HTTPClient, session mcpSession, id int, method string,
-	params map[string]interface{}, appsClient bool, limit int64) (map[string]interface{}, error) {
+	params map[string]interface{}, extensionClient bool, limit int64) (map[string]interface{}, error) {
 	headers, body := session.request(id, method, params)
-	if appsClient {
+	if extensionClient {
 		requestParams := body["params"].(map[string]interface{})
 		meta := requestParams["_meta"].(map[string]interface{})
-		meta[metaClientCapabilities] = appsClientCapabilities()
+		meta[metaClientCapabilities] = extensionClientCapabilities()
 	}
 	var resp *attack.Response
 	var err error
@@ -160,7 +163,7 @@ func extensionCallWithLimit(ctx context.Context, client *attack.HTTPClient, sess
 func appsRead(ctx context.Context, client *attack.HTTPClient, session mcpSession, id int, uri string) (bool, bool) {
 	headers, body := session.request(id, "resources/read", map[string]interface{}{"uri": uri})
 	meta := body["params"].(map[string]interface{})["_meta"].(map[string]interface{})
-	meta[metaClientCapabilities] = appsClientCapabilities()
+	meta[metaClientCapabilities] = extensionClientCapabilities()
 	resp, err := client.POST(ctx, session.Endpoint, headers, body)
 	verdict, envelope := classifyProbe(resp, err, id)
 	if verdict != probeAnswered {
