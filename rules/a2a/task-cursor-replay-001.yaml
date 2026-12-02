@@ -1,0 +1,30 @@
+id: a2a-task-cursor-replay-001
+info:
+  name: A2A Cross-Principal Task Cursor Replay
+  author: batesian
+  severity: high
+  description: |
+    Creates disposable tasks under one principal, confirms a private marker on a
+    later ListTasks page, and replays the preceding page token under a second
+    principal. A finding requires a complete reader baseline without the task,
+    denied direct reads for the reader and an anonymous caller, and the exact
+    private marker in the replayed task. Missing pagination or incomplete walks
+    are inconclusive. Supports A2A v1 JSON-RPC and advertised HTTP+JSON bindings.
+  references:
+    - https://a2a-protocol.org/v1.0.1/specification/
+    - https://cwe.mitre.org/data/definitions/639.html
+    - https://cwe.mitre.org/data/definitions/200.html
+  tags:
+    - a2a
+    - authorization
+    - pagination
+    - multi-tenant
+    - cwe-639
+    - cwe-200
+attack:
+  protocol: a2a
+  type: a2a-task-cursor-replay
+remediation: |
+  Bind ListTasks page tokens to the authenticated principal and the original
+  filters. Recheck task visibility on every page, including pages requested
+  with a token. Reject tokens issued to a different principal.
