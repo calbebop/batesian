@@ -79,6 +79,10 @@ func resolveHTTPJSONInterfaces(ctx context.Context, client *attack.HTTPClient, b
 	if !found {
 		return nil
 	}
+	return cardHTTPJSONInterfaces(card, baseURL, maxCardHTTPJSONInterfaces)
+}
+
+func cardHTTPJSONInterfaces(card a2aDiscoveryCard, baseURL string, limit int) []httpJSONInterface {
 	var interfaces []httpJSONInterface
 	seen := map[string]bool{}
 	add := func(rawURL string, tenant *string, version string) {
@@ -90,7 +94,7 @@ func resolveHTTPJSONInterfaces(ctx context.Context, client *attack.HTTPClient, b
 		if tenant != nil {
 			key += "1" + *tenant
 		}
-		if seen[key] || len(interfaces) == maxCardHTTPJSONInterfaces {
+		if seen[key] || len(interfaces) == limit {
 			return
 		}
 		seen[key] = true

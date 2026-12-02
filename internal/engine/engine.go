@@ -21,13 +21,14 @@ import (
 // RunResult holds findings and the outcome of one rule. Partial findings may
 // accompany a skipped or errored result.
 type RunResult struct {
-	Rule           *rules.Rule
-	Findings       []attackpkg.Finding
-	TargetObjects  []attackpkg.TargetObject
-	Err            error
-	Skipped        bool
-	SkipMsg        string
-	BudgetExceeded bool
+	Rule            *rules.Rule
+	Findings        []attackpkg.Finding
+	TargetObjects   []attackpkg.TargetObject
+	BindingOutcomes []attackpkg.BindingOutcome
+	Err             error
+	Skipped         bool
+	SkipMsg         string
+	BudgetExceeded  bool
 }
 
 var errScanBudget = errors.New("scan budget exhausted")
@@ -136,8 +137,10 @@ func (e *Engine) runOne(ctx context.Context, target string, entry planEntry, bb 
 	}
 
 	state := &attackpkg.TargetState{}
+	bindingState := &attackpkg.BindingState{}
 	opts := cloneOptions(e.opts)
 	opts.TargetState = state
+	opts.BindingState = bindingState
 	defer func() {
 		if p := recover(); p != nil {
 			result = RunResult{
@@ -146,6 +149,7 @@ func (e *Engine) runOne(ctx context.Context, target string, entry planEntry, bb 
 			}
 		}
 		result.TargetObjects = state.Snapshot()
+		result.BindingOutcomes = bindingState.Snapshot()
 	}()
 
 	// In a dry run, label every request this rule records so the plan groups by rule.
@@ -172,6 +176,14 @@ func (e *Engine) runOne(ctx context.Context, target string, entry planEntry, bb 
 	}
 	if err == nil && ctx.Err() != nil {
 		err = fmt.Errorf("%w: scan context %v", attackpkg.ErrInconclusive, ctx.Err())
+	}
+	if err == nil || errors.Is(err, attackpkg.ErrInconclusive) {
+		for _, binding := range bindingState.Snapshot() {
+			if binding.Status == attackpkg.BindingInconclusive || binding.Status == attackpkg.BindingNotAttempted {
+				err = errors.Join(err, fmt.Errorf("%w: %s at %s: %s", attackpkg.ErrInconclusive,
+					binding.Binding, binding.Endpoint, binding.Reason))
+			}
+		}
 	}
 	// An incomplete rule can still return findings from completed subchecks.
 	if errors.Is(err, attackpkg.ErrInconclusive) {

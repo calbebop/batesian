@@ -31,14 +31,31 @@ func (e *ToolsUnauthExecutor) Execute(ctx context.Context, target string, opts a
 	// A server may expose tools on both protocol wires, and need not gate them the
 	// same way on each, so every wire it serves is probed.
 	return runOnEachWireWithDirect(ctx, client, vars.BaseURL, "tools/list", "tools", func(session mcpSession) ([]attack.Finding, bool) {
-		return e.probeSession(ctx, client, session)
+		return e.probeSession(ctx, client, session, opts.BindingState)
 	})
 }
 
 // determined is false when the wire returned no usable verdict.
-func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession) (findings []attack.Finding, determined bool) {
+func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession,
+	state *attack.BindingState) (findings []attack.Finding, determined bool) {
+	notApplicable := false
+	defer func() {
+		outcome := attack.BindingOutcome{
+			Binding: session.Era.String(), Endpoint: session.Endpoint,
+			Status: attack.BindingTested,
+		}
+		if notApplicable {
+			outcome.Status = attack.BindingNotApplicable
+			outcome.Reason = "server does not support tools/list on this wire"
+		} else if !determined {
+			outcome.Status = attack.BindingInconclusive
+			outcome.Reason = "tools/list did not yield a complete verdict"
+		}
+		state.Record(outcome)
+	}()
 	// Modern lists are checked even when discovery omits the capability.
 	if session.Era != EraModern && !session.ServerSupports("tools") && !session.directProof {
+		notApplicable = true
 		return nil, true
 	}
 
@@ -54,6 +71,7 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 		code := rpcErrorCode(errObj["code"])
 		message, _ := errObj["message"].(string)
 		if session.Era == EraModern && !session.ServerSupports("tools") && code == mcpMethodNotFound {
+			notApplicable = true
 			return nil, true
 		}
 		return nil, authFlavoredError(code, message)
@@ -140,7 +158,7 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 		TargetURL:   session.Endpoint,
 	}}
 
-	return findings, true
+	return findings, complete
 }
 
 func toolsListCursor(result map[string]interface{}) (string, bool, bool) {

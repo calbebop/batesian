@@ -229,6 +229,9 @@ unauthenticated connection. It checks JSON-RPC `GetTask` and advertised HTTP+JSO
 that the owner can read the stored probe text. The finding fires only when creation
 was auth-gated yet the unauthenticated read returns that text. The result is an
 indicator until the agent's sharing policy establishes that access was forbidden.
+Advertised REST task reads continue after a JSON-RPC finding. The scan reports
+each discovered binding's outcome and retains findings from completed bindings
+when another binding is inconclusive.
 An exact `expected_denials` entry for `a2a.tasks.get` or `a2a.tasks.list` with
 `caller: anonymous` and `owner: default` provides that policy for the matching
 observation.

@@ -124,6 +124,8 @@ type Options struct {
 
 	// TargetState records objects created on the target during a rule run.
 	TargetState *TargetState
+
+	BindingState *BindingState
 }
 
 // A2ABatchProbe identifies an owner-readable task and unique text in its content.

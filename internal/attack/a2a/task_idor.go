@@ -29,31 +29,83 @@ func NewTaskIDORExecutor(r attack.RuleContext) *TaskIDORExecutor {
 
 func (e *TaskIDORExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
 	ctx = withTenantRouting(ctx)
-	findings, jsonErr := e.probeJSONRPC(ctx, target, opts)
-	if len(findings) != 0 {
-		return findings, jsonErr
+	vars := attack.NewVars(target, opts.OOBListenerURL)
+	card, found := fetchDiscoveryCard(ctx, attack.NewHTTPClient(opts, vars), vars.BaseURL)
+	if found {
+		rpcCount := 0
+		seenRPC := map[string]bool{}
+		for _, iface := range jsonRPCInterfaces(card) {
+			pinned := pinToTargetOrigin(iface.URL, vars.BaseURL)
+			key := pinned
+			if iface.Tenant != nil {
+				key += "\x00" + *iface.Tenant
+			}
+			if seenRPC[key] {
+				continue
+			}
+			seenRPC[key] = true
+			rpcCount++
+			if rpcCount > maxCardJSONRPCProbes {
+				break
+			}
+			opts.BindingState.Record(attack.BindingOutcome{
+				Binding: "JSONRPC", Endpoint: pinned,
+				Interface: rpcCount,
+				Status:    attack.BindingNotAttempted, Reason: "advertised interface was not selected",
+			})
+		}
+		if rpcCount > maxCardJSONRPCProbes {
+			opts.BindingState.Record(attack.BindingOutcome{
+				Binding: "JSONRPC (additional interfaces)", Endpoint: vars.BaseURL,
+				Status: attack.BindingNotAttempted, Reason: "advertised interface count exceeds scan limit",
+			})
+		}
+		restInterfaces := cardHTTPJSONInterfaces(card, vars.BaseURL, maxCardHTTPJSONInterfaces+1)
+		for i, iface := range restInterfaces {
+			if i == maxCardHTTPJSONInterfaces {
+				break
+			}
+			if opts.Token == "" {
+				opts.BindingState.Record(attack.BindingOutcome{
+					Binding: taskRESTBinding(iface.version), Endpoint: iface.base,
+					Interface: i + 1,
+					Status:    attack.BindingNotAttempted, Reason: "owner credential required",
+				})
+			}
+		}
+		if len(restInterfaces) > maxCardHTTPJSONInterfaces {
+			opts.BindingState.Record(attack.BindingOutcome{
+				Binding: "HTTP+JSON (additional interfaces)", Endpoint: vars.BaseURL,
+				Status: attack.BindingNotAttempted, Reason: "advertised interface count exceeds scan limit",
+			})
+		}
 	}
+	findings, jsonErr := e.probeJSONRPC(ctx, target, opts, !found || len(jsonRPCInterfaces(card)) != 0)
 	restFindings, restErr, tested := e.probeRESTTaskReads(ctx, target, opts)
 	if tested && errors.Is(jsonErr, attack.ErrInconclusive) {
-		vars := attack.NewVars(target, opts.OOBListenerURL)
-		card, found := fetchDiscoveryCard(ctx, attack.NewHTTPClient(opts, vars), vars.BaseURL)
 		if found && len(jsonRPCInterfaces(card)) == 0 {
 			jsonErr = nil
 		}
 	}
-	if len(restFindings) != 0 {
-		return restFindings, errors.Join(jsonErr, restErr)
-	}
-	if restErr != nil {
-		return nil, errors.Join(jsonErr, restErr)
-	}
-	return nil, jsonErr
+	return append(findings, restFindings...), errors.Join(jsonErr, restErr)
 }
 
-func (e *TaskIDORExecutor) probeJSONRPC(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+func (e *TaskIDORExecutor) probeJSONRPC(ctx context.Context, target string, opts attack.Options,
+	recordBinding bool) (findings []attack.Finding, resultErr error) {
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	endpoint, ok := resolveA2AEndpoint(ctx, attack.NewUnauthHTTPClient(opts, vars), vars.BaseURL)
-	var findings []attack.Finding
+	if endpoint != "" && recordBinding {
+		defer func() {
+			outcome := attack.BindingOutcome{Binding: "JSONRPC", Endpoint: endpoint}
+			if resultErr != nil {
+				outcome.Status = attack.BindingInconclusive
+				outcome.Reason = resultErr.Error()
+			} else {
+				outcome.Status = attack.BindingTested
+			}
+			opts.BindingState.Record(outcome)
+		}()
+	}
 
 	authedClient := attack.NewHTTPClient(opts, vars)
 	// Keep the anonymous client's state separate from the owner's.

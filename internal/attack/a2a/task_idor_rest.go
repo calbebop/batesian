@@ -23,11 +23,13 @@ func (e *TaskIDORExecutor) probeRESTTaskReads(ctx context.Context, target string
 		return nil, nil, false
 	}
 	var incomplete error
+	var allFindings []attack.Finding
 	anyTested := false
-	for _, iface := range interfaces {
+	for i, iface := range interfaces {
 		base := iface.base
 		ctx := withHTTPJSONInterface(ctx, iface)
 		baseTested := false
+		var baseErr error
 		for _, route := range []struct{ send, tasks, version string }{
 			{"/message:send", "/tasks", "1.0"},
 			{"/v1/message:send", "/v1/tasks", "0.3.0"},
@@ -35,19 +37,36 @@ func (e *TaskIDORExecutor) probeRESTTaskReads(ctx context.Context, target string
 			sendURL := endpoint.AppendPath(base, route.send)
 			findings, err, tested := e.probeRESTTaskRead(ctx, owner, anon, sendURL,
 				endpoint.AppendPath(base, route.tasks), route.version, vars.RandID)
-			if len(findings) != 0 {
-				return findings, errors.Join(incomplete, err), true
-			}
+			allFindings = append(allFindings, findings...)
 			baseTested = baseTested || tested
 			anyTested = anyTested || tested
 			incomplete = errors.Join(incomplete, err)
+			baseErr = errors.Join(baseErr, err)
 		}
-		if !baseTested && incomplete == nil {
-			incomplete = fmt.Errorf("%w: advertised HTTP+JSON interface at %s did not yield a testable owner task",
+		if !baseTested && baseErr == nil {
+			baseErr = fmt.Errorf("%w: advertised HTTP+JSON interface at %s did not yield a testable owner task",
 				attack.ErrInconclusive, base)
+			incomplete = errors.Join(incomplete, baseErr)
 		}
+		outcome := attack.BindingOutcome{Binding: taskRESTBinding(iface.version), Endpoint: base, Interface: i + 1}
+		if baseErr != nil {
+			outcome.Status = attack.BindingInconclusive
+			outcome.Reason = baseErr.Error()
+		} else {
+			outcome.Status = attack.BindingTested
+		}
+		opts.BindingState.Record(outcome)
 	}
-	return nil, incomplete, anyTested
+	return allFindings, incomplete, anyTested
+}
+
+func taskRESTBinding(version string) string {
+	switch version {
+	case "1.0", "0.3.0":
+		return "HTTP+JSON " + version
+	default:
+		return "HTTP+JSON"
+	}
 }
 
 func (e *TaskIDORExecutor) probeRESTTaskRead(ctx context.Context, owner, anon *attack.HTTPClient,
