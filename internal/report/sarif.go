@@ -51,12 +51,18 @@ type sarifInvocation struct {
 }
 
 type sarifCoverage struct {
-	RulesSelected       int                 `json:"rulesSelected"`
-	RulesCompleted      int                 `json:"rulesCompleted"`
-	RulesSkipped        int                 `json:"rulesSkipped"`
-	RulesErrored        int                 `json:"rulesErrored"`
-	ScanBudgetExhausted bool                `json:"scanBudgetExhausted"`
-	TargetObjects       []sarifTargetObject `json:"targetObjects,omitempty"`
+	RulesSelected       int                   `json:"rulesSelected"`
+	RulesCompleted      int                   `json:"rulesCompleted"`
+	RulesSkipped        int                   `json:"rulesSkipped"`
+	RulesErrored        int                   `json:"rulesErrored"`
+	ScanBudgetExhausted bool                  `json:"scanBudgetExhausted"`
+	TargetObjects       []sarifTargetObject   `json:"targetObjects,omitempty"`
+	BindingOutcomes     []sarifBindingOutcome `json:"bindingOutcomes,omitempty"`
+}
+
+type sarifBindingOutcome struct {
+	RuleID string `json:"ruleId"`
+	attackpkg.BindingOutcome
 }
 
 type sarifTargetObject struct {
@@ -239,6 +245,10 @@ func buildSARIFInvocation(results []engine.RunResult) sarifInvocation {
 	invocation.Properties.ScanBudgetExhausted = engine.ScanBudgetExhausted(results)
 
 	for _, result := range results {
+		for _, binding := range result.BindingOutcomes {
+			invocation.Properties.BindingOutcomes = append(invocation.Properties.BindingOutcomes,
+				sarifBindingOutcome{RuleID: result.Rule.ID, BindingOutcome: binding})
+		}
 		for _, object := range result.TargetObjects {
 			invocation.Properties.TargetObjects = append(invocation.Properties.TargetObjects,
 				sarifTargetObject{RuleID: result.Rule.ID, TargetObject: object})

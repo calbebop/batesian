@@ -171,6 +171,7 @@ func (r outputRedactor) results(results []engine.RunResult) []engine.RunResult {
 			out[i].Findings[j] = r.finding(out[i].Findings[j])
 		}
 		out[i].TargetObjects = r.targetObjects(results[i].TargetObjects)
+		out[i].BindingOutcomes = r.bindingOutcomes(results[i].BindingOutcomes)
 	}
 	return out
 }
@@ -181,6 +182,17 @@ func (r outputRedactor) ruleOutcomes(results []engine.RunResult) []scanJSONRuleO
 		out[i].Reason = r.text(out[i].Reason)
 		out[i].Error = r.text(out[i].Error)
 		out[i].TargetObjects = r.targetObjects(out[i].TargetObjects)
+		out[i].BindingOutcomes = r.bindingOutcomes(out[i].BindingOutcomes)
+	}
+	return out
+}
+
+func (r outputRedactor) bindingOutcomes(outcomes []attackpkg.BindingOutcome) []attackpkg.BindingOutcome {
+	out := make([]attackpkg.BindingOutcome, len(outcomes))
+	for i, outcome := range outcomes {
+		outcome.Endpoint = r.url(outcome.Endpoint)
+		outcome.Reason = r.text(outcome.Reason)
+		out[i] = outcome
 	}
 	return out
 }

@@ -102,9 +102,12 @@ func TestPartialFindingKeepsSkippedOutcome(t *testing.T) {
 	results := []engine.RunResult{{
 		Rule: rule, Skipped: true, SkipMsg: "later comparison unavailable",
 		Findings: []attack.Finding{{RuleID: rule.ID, Severity: "high", Title: "Observed access"}},
+		BindingOutcomes: []attack.BindingOutcome{{Binding: "HTTP+JSON", Endpoint: "https://agent.example/rest",
+			Status: attack.BindingNotAttempted, Reason: "owner credential required"}},
 	}}
 	outcomes := buildRuleOutcomes(results)
-	if len(outcomes) != 1 || outcomes[0].Status != "skipped" || outcomes[0].FindingCount != 1 {
+	if len(outcomes) != 1 || outcomes[0].Status != "skipped" || outcomes[0].FindingCount != 1 ||
+		len(outcomes[0].BindingOutcomes) != 1 || outcomes[0].BindingOutcomes[0].Status != attack.BindingNotAttempted {
 		t.Fatalf("partial outcome = %+v", outcomes)
 	}
 	doc, err := buildScanJSON(scanJSONInput{

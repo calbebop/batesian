@@ -405,6 +405,8 @@ modern discovery is denied, a modern-shaped direct list response can establish
 the wire instead. A modern server with no advertised tools is also checked by
 `tools/list`; a missing method produces no finding. An unknown name is not
 guaranteed harmless on a server under test. A protected list produces no finding.
+The rule records a verdict for each discovered wire. If pagination stops before
+the final page, the observed tools remain a finding and that wire is inconclusive.
 
 ---
 

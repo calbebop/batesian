@@ -163,7 +163,7 @@ func TestTaskIDOR_AnonymousJSONRPCList(t *testing.T) {
 	}{
 		{"open", true, false},
 		{"paged-open", true, false},
-		{"both-bindings", true, false},
+		{"both-bindings", true, true},
 		{"scoped", false, false},
 		{"unrelated", false, false},
 		{"list-absent", false, false},
@@ -174,6 +174,7 @@ func TestTaskIDOR_AnonymousJSONRPCList(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			var restHits atomic.Int32
+			var restSendHits atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/.well-known/agent-card.json" {
 					interfaces := []interface{}{
@@ -197,6 +198,11 @@ func TestTaskIDOR_AnonymousJSONRPCList(t *testing.T) {
 					} else {
 						http.NotFound(w, r)
 					}
+					return
+				}
+				if r.Method == http.MethodPost && (r.URL.Path == "/message:send" || r.URL.Path == "/v1/message:send") {
+					restSendHits.Add(1)
+					http.NotFound(w, r)
 					return
 				}
 				if r.Method != http.MethodPost || r.URL.Path != "/" {
@@ -268,8 +274,8 @@ func TestTaskIDOR_AnonymousJSONRPCList(t *testing.T) {
 					t.Fatalf("unexpected list finding: %+v", f)
 				}
 			}
-			if tc.mode == "both-bindings" && restHits.Load() != 0 {
-				t.Fatalf("REST list was probed after JSON-RPC disclosure: %d requests", restHits.Load())
+			if tc.mode == "both-bindings" && (restSendHits.Load() == 0 || restHits.Load() != 0) {
+				t.Fatalf("REST coverage after JSON-RPC disclosure: sends=%d lists=%d", restSendHits.Load(), restHits.Load())
 			}
 		})
 	}

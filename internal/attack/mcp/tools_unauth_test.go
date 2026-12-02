@@ -101,6 +101,31 @@ func TestToolsUnauth_ToolsExposed(t *testing.T) {
 	}
 }
 
+func TestToolsUnauth_BindingOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		advertise bool
+		code      int
+		status    attack.BindingStatus
+	}{
+		{"listed", true, 0, attack.BindingTested},
+		{"unsupported", false, 0, attack.BindingNotApplicable},
+		{"unjudged", true, -32603, attack.BindingInconclusive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := toolsUnauthServer(tc.advertise, tc.code, nil, nil)
+			defer srv.Close()
+			state := &attack.BindingState{}
+			_, _ = mcpattack.NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"}).
+				Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5, BindingState: state})
+			outcomes := state.Snapshot()
+			if len(outcomes) != 1 || outcomes[0].Binding != "legacy" || outcomes[0].Status != tc.status {
+				t.Fatalf("binding outcomes=%+v", outcomes)
+			}
+		})
+	}
+}
+
 func TestToolsUnauth_OmitsListedNames(t *testing.T) {
 	srv := toolsUnauthServer(true, 0, []interface{}{
 		map[string]interface{}{"name": "private-tool-canary", "description": "private-description-canary"},
@@ -310,9 +335,9 @@ func TestToolsUnauth_ListOutcomes(t *testing.T) {
 		{"auth denied", reply{status: 401}, reply{}, false, false, false, 1},
 		{"null cursor", reply{result: map[string]interface{}{"tools": empty, "nextCursor": nil}}, reply{}, false, false, false, 1},
 		{"invalid first cursor", reply{result: map[string]interface{}{"tools": empty, "nextCursor": 1}}, reply{}, true, false, false, 1},
-		{"invalid first cursor with tool", reply{result: map[string]interface{}{"tools": tool, "nextCursor": 1}}, reply{}, false, true, true, 1},
+		{"invalid first cursor with tool", reply{result: map[string]interface{}{"tools": tool, "nextCursor": 1}}, reply{}, true, true, true, 1},
 		{"failed later page", reply{result: map[string]interface{}{"tools": empty, "nextCursor": "next"}}, reply{status: 502, code: -32603}, true, false, false, 2},
-		{"invalid later cursor", reply{result: map[string]interface{}{"tools": tool, "nextCursor": "next"}}, reply{result: map[string]interface{}{"tools": empty, "nextCursor": 1}}, false, true, true, 2},
+		{"invalid later cursor", reply{result: map[string]interface{}{"tools": tool, "nextCursor": "next"}}, reply{result: map[string]interface{}{"tools": empty, "nextCursor": 1}}, true, true, true, 2},
 		{"completed later page", reply{result: map[string]interface{}{"tools": empty, "nextCursor": "next"}}, reply{result: map[string]interface{}{"tools": tool, "nextCursor": nil}}, false, true, false, 2},
 	}
 	for _, tc := range tests {

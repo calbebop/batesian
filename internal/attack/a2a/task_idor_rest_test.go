@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -273,5 +274,67 @@ func TestTaskIDOR_RESTTaskRead(t *testing.T) {
 				t.Fatalf("ID-only reply triggered task reads: %v", gotReads)
 			}
 		})
+	}
+}
+
+func TestTaskIDOR_BindingOutcomes(t *testing.T) {
+	srv, _, _ := restReadAgent(t, "leak", false, true)
+	defer srv.Close()
+	state := &attack.BindingState{}
+	opts := idorOpts()
+	opts.BindingState = state
+	findings, err := a2a.NewTaskIDORExecutor(attack.RuleContext{ID: "a2a-task-idor-001"}).
+		Execute(context.Background(), srv.URL, opts)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+	outcomes := state.Snapshot()
+	if len(outcomes) != 2 || outcomes[0].Binding != "JSONRPC" || outcomes[0].Status != attack.BindingTested ||
+		outcomes[1].Binding != "HTTP+JSON" || outcomes[1].Status != attack.BindingTested {
+		t.Fatalf("binding outcomes=%+v", outcomes)
+	}
+}
+
+func TestTaskIDOR_ReportsRESTWithoutOwnerCredential(t *testing.T) {
+	srv, _, _ := restReadAgent(t, "leak", false, false)
+	defer srv.Close()
+	state := &attack.BindingState{}
+	_, _ = a2a.NewTaskIDORExecutor(attack.RuleContext{ID: "a2a-task-idor-001"}).
+		Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5, BindingState: state})
+	outcomes := state.Snapshot()
+	if len(outcomes) != 1 || outcomes[0].Binding != "HTTP+JSON" ||
+		outcomes[0].Status != attack.BindingNotAttempted || outcomes[0].Reason != "owner credential required" {
+		t.Fatalf("binding outcomes=%+v", outcomes)
+	}
+}
+
+func TestTaskIDOR_ReportsAdvertisedInterfaceLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/agent-card.json" {
+			http.NotFound(w, r)
+			return
+		}
+		interfaces := make([]map[string]string, 17)
+		for i := range interfaces {
+			interfaces[i] = map[string]string{
+				"protocolBinding": "HTTP+JSON", "url": "http://" + r.Host + "/rest/" + strconv.Itoa(i),
+				"protocolVersion": "untrusted version",
+			}
+		}
+		writeJSON(w, map[string]interface{}{"supportedInterfaces": interfaces})
+	}))
+	defer srv.Close()
+	state := &attack.BindingState{}
+	_, _ = a2a.NewTaskIDORExecutor(attack.RuleContext{ID: "a2a-task-idor-001"}).
+		Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5, BindingState: state})
+	outcomes := state.Snapshot()
+	if len(outcomes) != 17 || outcomes[16].Binding != "HTTP+JSON (additional interfaces)" ||
+		outcomes[16].Status != attack.BindingNotAttempted {
+		t.Fatalf("binding outcomes=%+v", outcomes)
+	}
+	for _, outcome := range outcomes {
+		if strings.Contains(outcome.Binding, "untrusted") {
+			t.Fatalf("untrusted card version in binding label: %+v", outcome)
+		}
 	}
 }

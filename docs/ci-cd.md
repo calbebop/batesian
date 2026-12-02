@@ -197,6 +197,13 @@ the finding count can exceed the coalesced `summary.total`. The existing
 `findings`, `skipped`, `errors`, and `summary` fields remain available.
 An optional `--scan-budget SECONDS` (or config `scan_budget`) limits rule execution. A budgeted scan may still finish bounded cleanup after the deadline. If it expires, JSON sets top-level `scan_budget_exhausted: true` and `budget_exceeded: true` on interrupted or unstarted rule outcomes. SARIF sets invocation `properties.scanBudgetExhausted: true` and reports those rules as skipped. Findings from completed subchecks remain available. The coverage gates below reject these incomplete scans.
 Each `rule_outcomes` entry can also list `target_objects` with creation (`accepted` or `unverified`) and cleanup (`not_attempted`, `attempted`, `completed`, or `unavailable`) status. SARIF places the same records under invocation `properties.targetObjects`. Review these records even for clean or incomplete rules.
+`a2a-task-idor-001` and `mcp-tools-unauth-001` also report `binding_outcomes`
+for the interfaces they discover. Each entry names the binding, endpoint, any
+advertised interface index, and
+`tested`, `not_applicable`, `inconclusive`, or `not_attempted` status with a reason
+where needed. SARIF carries these entries in invocation `properties.bindingOutcomes`
+with their rule IDs. An incomplete in-scope binding makes the rule skipped while
+retaining findings from completed bindings.
 
 To require complete coverage in a JSON pipeline:
 

@@ -36,6 +36,10 @@ func TestOutputRedactorScanFormats(t *testing.T) {
 			Kind: "oauth_client", Creation: "confirmed", ID: "client-1", Endpoint: endpoint,
 			Cleanup: attack.CleanupAttempted, CleanupDetail: "DELETE " + endpoint,
 		}},
+		BindingOutcomes: []attack.BindingOutcome{{
+			Binding: "modern", Endpoint: endpoint, Status: attack.BindingInconclusive,
+			Reason: "request failed: " + endpoint,
+		}},
 	}}
 
 	r := newOutputRedactor(target)
@@ -45,6 +49,10 @@ func TestOutputRedactorScanFormats(t *testing.T) {
 	}
 	if got := r.ruleOutcomes(result)[0].TargetObjects[0].Endpoint; strings.Contains(got, "password") {
 		t.Fatalf("rule outcome exposed target-side endpoint: %s", got)
+	}
+	if got := r.ruleOutcomes(result)[0].BindingOutcomes[0]; strings.Contains(got.Endpoint+got.Reason, "password") ||
+		strings.Contains(got.Endpoint+got.Reason, "secret-value") {
+		t.Fatalf("binding outcome exposed credentials: %+v", got)
 	}
 
 	var table, sarif bytes.Buffer

@@ -466,11 +466,18 @@ func TestWriteSARIF_SeverityMatchesReferencedRule(t *testing.T) {
 
 func TestWriteSARIF_ReportsIncompleteCoverage(t *testing.T) {
 	results := sarifFixture()
+	results[0].BindingOutcomes = []attack.BindingOutcome{{
+		Binding: "legacy", Endpoint: "https://agent.example.com/mcp", Status: attack.BindingTested,
+	}}
 	results = append(results,
 		engine.RunResult{
 			Rule:    &rules.Rule{ID: "mcp-skipped-001"},
 			Skipped: true,
 			SkipMsg: "not tested: missing second principal",
+			BindingOutcomes: []attack.BindingOutcome{{
+				Binding: "modern", Endpoint: "https://agent.example.com/mcp", Status: attack.BindingNotAttempted,
+				Reason: "missing second principal",
+			}},
 		},
 		engine.RunResult{
 			Rule: &rules.Rule{ID: "mcp-error-001"},
@@ -499,6 +506,26 @@ func TestWriteSARIF_ReportsIncompleteCoverage(t *testing.T) {
 	}
 	if len(invocation.Notifications) != 2 {
 		t.Fatalf("expected skip and error notifications, got %+v", invocation.Notifications)
+	}
+	var coverage struct {
+		Runs []struct {
+			Invocations []struct {
+				Properties struct {
+					Bindings []struct {
+						RuleID string `json:"ruleId"`
+						attack.BindingOutcome
+					} `json:"bindingOutcomes"`
+				} `json:"properties"`
+			} `json:"invocations"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &coverage); err != nil {
+		t.Fatal(err)
+	}
+	bindings := coverage.Runs[0].Invocations[0].Properties.Bindings
+	if len(bindings) != 2 || bindings[0].Status != attack.BindingTested ||
+		bindings[1].Status != attack.BindingNotAttempted || bindings[1].RuleID != "mcp-skipped-001" {
+		t.Fatalf("binding coverage=%+v", bindings)
 	}
 	skip := invocation.Notifications[0]
 	if skip.Level != "warning" || skip.Message.Text != "not tested: missing second principal" ||
