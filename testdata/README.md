@@ -45,7 +45,7 @@ a run that treats it as a clean result is reporting coverage it does not have.
 
 ## Server Registry
 
-The bundled rule set is **22 A2A + 41 MCP = 63 rules**. Every rule has an
+The bundled rule set is **23 A2A + 41 MCP = 64 rules**. Every rule has an
 in-process Go HTTP test server with vulnerable and control postures. The
 servers below provide standalone live validation for selected rules; some fixtures
 also run in CI. `mcp-task-access-001`, `mcp-cache-scope-001`,

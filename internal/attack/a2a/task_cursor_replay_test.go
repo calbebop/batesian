@@ -118,7 +118,9 @@ func cursorAgent(t *testing.T, cfg cursorFixture) *httptest.Server {
 			}
 			for _, tk := range tasks {
 				if tk.id == id {
-					if caller != tk.owner && !(caller != "" && cfg.readerReadOpen) && !(caller == "" && cfg.anonReadOpen) {
+					allowed := caller == tk.owner || (caller != "" && cfg.readerReadOpen) ||
+						(caller == "" && cfg.anonReadOpen)
+					if !allowed {
 						w.WriteHeader(403)
 						return
 					}
