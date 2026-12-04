@@ -1,6 +1,6 @@
 # MCP Attack Rules
 
-Batesian ships **41 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+Batesian ships **42 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to MCP-specific semantics
 (OAuth 2.1 authorization, DCR, audience binding, discovery-chain metadata-fetch
@@ -85,6 +85,10 @@ the authorized scan scope with `--oauth-origin https://login.example.com` or the
 `oauth_origins` config field. Scheme, host, and effective port must match; redirects
 remain disabled.
 
+`mcp-oauth-resource-metadata-001` checks RFC 9728 discovery after a valid MCP
+response and an anonymous Bearer challenge establish an OAuth gate. A custom
+authentication challenge or a challenge without MCP proof is not judged.
+
 Discovery follows a `WWW-Authenticate` metadata URL when advertised. Otherwise,
 it checks path-specific protected-resource metadata before the root fallback,
 then follows its advertised authorization server. An unapproved
@@ -167,6 +171,7 @@ wire is usable, the rule reports that it could not test.
 |---|---|:---:|:---:|---|
 | `mcp-oauth-dcr-001` | [OAuth DCR Scope Escalation](#mcp-oauth-dcr-001) | High | indicator | CWE-284 |
 | `mcp-oauth-audience-002` | [OAuth Audience Matching Bug Probes](#mcp-oauth-audience-002) | High | confirmed / indicator | CWE-863 |
+| `mcp-oauth-resource-metadata-001` | [OAuth Protected Resource Metadata](#mcp-oauth-resource-metadata-001) | Medium | indicator | CWE-436 |
 | `mcp-token-replay-001` | [OAuth Token Signature and Audience Validation Bypass](#mcp-token-replay-001) | High / Critical | confirmed | CWE-294 |
 | `mcp-resources-unauth-001` | [Unauthenticated Resource Read](#mcp-resources-unauth-001) | Info / High | indicator | CWE-200 |
 | `mcp-prompt-unauth-001` | [Prompt Templates Without Authentication](#mcp-prompt-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
@@ -210,6 +215,22 @@ wire is usable, the rule reports that it could not test.
 ---
 
 ## Rule Details
+
+### mcp-oauth-resource-metadata-001
+
+**OAuth Protected Resource Metadata** | Severity: Medium | CWE-436
+
+On an OAuth-gated MCP endpoint, checks the same-origin URL advertised in the
+Bearer challenge. If no URL is advertised, tries the path-specific RFC 9728
+well-known URI and then the root fallback. The document must return HTTP 200
+with a JSON object, bind `resource` exactly to the identifier used for discovery,
+and list at least one `authorization_servers` entry. A valid root document may
+describe the origin while the MCP endpoint lives at `/mcp`. Missing or invalid
+metadata produces an **indicator** finding; transient fetch errors, off-origin
+challenge URLs, and unverified gates remain **not tested**. Metadata is fetched
+without the scan token, and its contents are omitted from findings.
+
+---
 
 ### mcp-oauth-dcr-001
 
