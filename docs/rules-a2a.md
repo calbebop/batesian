@@ -673,8 +673,11 @@ Creates a nonterminal task as one principal and requires that principal to read
 and subscribe to it. A second principal must be denied task read access before
 the rule tests whether it receives the same task and context in a subscription
 event. It repeats the check with the principals reversed, using a distinct task.
-The rule captures one bounded response event, then closes the stream. It expects
-a task snapshot on v1.0; v0.3 may start with a task or status/artifact update.
+The rule checks the first response event. If that event is unjudged, it opens
+bounded owner and second-principal streams, sends a marked follow-up to the
+owner's disposable task, and compares later events only after the owner receives
+the marker. It expects a task snapshot on v1.0; v0.3 may start with a task or
+status/artifact update. An update that cannot be confirmed is inconclusive.
 A missing task, terminal task, malformed stream, reused task ID, or ambiguous
 access control is not reported as clean. Task identifiers and stream content
 are omitted from findings. Because the agent may intentionally grant
@@ -682,8 +685,9 @@ subscription without task-read access, a matching stream is an **indicator**
 to review against its authorization policy.
 
 The rule tests v1.0 and v0.3 JSON-RPC and advertised HTTP+JSON bindings, but not
-gRPC. It requires two distinct configured principals and creates a separate task
-for each principal on a tested binding.
+gRPC. Each later stream is capped at 1 MiB and 32 events. It requires two
+distinct configured principals and creates a separate task for each principal
+on a tested binding.
 
 ---
 

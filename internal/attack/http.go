@@ -432,6 +432,22 @@ func (c *HTTPClient) POSTFirstSSE(ctx context.Context, urlTpl string, headers ma
 	return c.post(ctx, urlTpl, headers, body, true)
 }
 
+// POSTStream opens a response stream. The caller must close its body.
+func (c *HTTPClient) POSTStream(ctx context.Context, urlTpl string, headers map[string]string, body interface{}) (*http.Response, error) {
+	url := c.vars.Expand(urlTpl)
+	expandedHeaders := c.vars.ExpandMap(headers)
+	url, body = augmentRequest(ctx, http.MethodPost, url, expandedHeaders, body)
+	jsonBytes, err := marshalBody(body, c.vars)
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]string{"Content-Type": "application/json"}
+	for k, v := range expandedHeaders {
+		merged[k] = v
+	}
+	return c.open(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes), merged)
+}
+
 func (c *HTTPClient) post(ctx context.Context, urlTpl string, headers map[string]string, body interface{}, firstSSE bool) (*Response, error) {
 	url := c.vars.Expand(urlTpl)
 	expandedHeaders := c.vars.ExpandMap(headers)
@@ -469,37 +485,11 @@ func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.
 	if c.bodyLimit > 0 && c.bodyLimit < limit {
 		limit = c.bodyLimit
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return nil, fmt.Errorf("building %s %s: %w", method, url, err)
-	}
-	if req.URL.User != nil || strings.Contains(url, "#") {
-		return nil, errors.New("request URL must not contain userinfo or a fragment")
-	}
-	req.Header.Set("User-Agent", "batesian/"+Version+" (https://github.com/calbebop/batesian)")
-	// MCP streamable HTTP requires text/event-stream in Accept; A2A servers ignore it.
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	// Inject the bearer token unless the caller overrides Authorization explicitly,
-	// and never to a host other than the scan target: see tokenAllowedFor.
-	if c.token != "" && c.tokenAllowedFor(url) {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	for k, v := range headers {
-		// Go ignores a "Host" entry in req.Header - the request Host must be set
-		// via req.Host. Honor it here so executors can forge the Host header
-		// (e.g. the well-known host-injection probe).
-		if strings.EqualFold(k, "Host") {
-			req.Host = v
-			continue
-		}
-		req.Header.Set(k, v)
-	}
-
 	start := time.Now()
-	resp, err := c.inner.Do(req)
+	resp, err := c.open(ctx, method, url, body, headers)
 	elapsed := time.Since(start)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, url, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -539,6 +529,40 @@ func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.
 		Body:       respBody,
 		Elapsed:    elapsed,
 	}, nil
+}
+
+func (c *HTTPClient) open(ctx context.Context, method, url string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return nil, fmt.Errorf("building %s %s: %w", method, url, err)
+	}
+	if req.URL.User != nil || strings.Contains(url, "#") {
+		return nil, errors.New("request URL must not contain userinfo or a fragment")
+	}
+	req.Header.Set("User-Agent", "batesian/"+Version+" (https://github.com/calbebop/batesian)")
+	// MCP streamable HTTP requires text/event-stream in Accept; A2A servers ignore it.
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	// Inject the bearer token unless the caller overrides Authorization explicitly,
+	// and never to a host other than the scan target: see tokenAllowedFor.
+	if c.token != "" && c.tokenAllowedFor(url) {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	for k, v := range headers {
+		// Go ignores a "Host" entry in req.Header - the request Host must be set
+		// via req.Host. Honor it here so executors can forge the Host header
+		// (e.g. the well-known host-injection probe).
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+
+	resp, err := c.inner.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, url, err)
+	}
+	return resp, nil
 }
 
 // readSSEResponse returns the first response candidate, joining multiline data
