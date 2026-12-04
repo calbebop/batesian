@@ -173,6 +173,7 @@ func TestEventsHeader_LiveEverything(t *testing.T) {
 		{nil, http.StatusOK, -32023},
 		// Everything 2.4.0 documents its missing Events Mcp-Name validation.
 		{func(h map[string]string) { h["Mcp-Name"] = name + "-different" }, http.StatusOK, -32023},
+		{func(h map[string]string) { delete(h, "Mcp-Name") }, http.StatusOK, -32023},
 	} {
 		resp, err := session.postShaping(context.Background(), client, 311, "events/poll", params, tc.shape)
 		if err != nil || resp == nil {
@@ -190,8 +191,10 @@ func TestEventsHeader_LiveEverything(t *testing.T) {
 	if err != nil && !errors.Is(err, attack.ErrInconclusive) {
 		t.Fatalf("header check: %v", err)
 	}
-	if len(findings) != 1 || findings[0].FingerprintKey != "name:events/poll" ||
-		findings[0].Confidence != attack.RiskIndicator || strings.Contains(findings[0].Evidence, "batesian-missing-event-") {
+	if len(findings) != 2 || findings[0].FingerprintKey != "name:events/poll" ||
+		findings[1].FingerprintKey != "name:missing:events/poll" ||
+		findings[0].Confidence != attack.RiskIndicator || findings[1].Confidence != attack.RiskIndicator ||
+		strings.Contains(findings[0].Evidence+findings[1].Evidence, "batesian-missing-event-") {
 		t.Fatalf("Events header indicator: findings=%+v err=%v", findings, err)
 	}
 }

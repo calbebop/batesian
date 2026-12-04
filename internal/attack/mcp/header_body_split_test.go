@@ -145,15 +145,16 @@ func TestSplit_UnawareOnAModernWireReportsIndicators(t *testing.T) {
 	defer ts.Close()
 
 	findings := runSplit(t, ts)
-	if len(findings) != 2 {
-		t.Fatalf("expected method and version indicators, got %d: %+v", len(findings), findings)
+	if len(findings) != 4 {
+		t.Fatalf("expected mismatch and missing-header indicators, got %d: %+v", len(findings), findings)
 	}
 	for _, finding := range findings {
 		if finding.Confidence != attack.RiskIndicator || finding.Severity != "medium" {
 			t.Fatalf("unexpected risk rating: %+v", finding)
 		}
 	}
-	if findings[0].FingerprintKey != "method:mismatch" || findings[1].FingerprintKey != "version:mismatch" {
+	if findings[0].FingerprintKey != "method:mismatch" || findings[1].FingerprintKey != "version:mismatch" ||
+		findings[2].FingerprintKey != "missing:mcp-method" || findings[3].FingerprintKey != "missing:mcp-protocol-version" {
 		t.Fatalf("header findings lack stable identities: %+v", findings)
 	}
 }
@@ -204,12 +205,15 @@ func TestSplit_VersionHeaderMismatchIsIndicator(t *testing.T) {
 	ts := modernSplitServer(t, "reject", "accept")
 	defer ts.Close()
 	findings, err := mcpattack.NewHeaderBodySplitExecutor(hbsRuleCtx()).Execute(t.Context(), ts.URL, testOpts())
-	if err != nil || len(findings) != 1 {
+	if err != nil || len(findings) != 2 {
 		t.Fatalf("version mismatch: findings=%+v err=%v", findings, err)
 	}
 	if !strings.Contains(findings[0].Title, "protocol-version") ||
 		findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" {
 		t.Fatalf("version mismatch must be an indicator: %+v", findings[0])
+	}
+	if findings[1].FingerprintKey != "missing:mcp-protocol-version" {
+		t.Fatalf("missing version should be reported separately: %+v", findings[1])
 	}
 }
 

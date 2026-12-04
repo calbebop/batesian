@@ -856,6 +856,18 @@ resources and prompts, it compares matching and mismatched `Mcp-Name` values on
 a nonexistent read-only subject and reports each affected method. It never
 invokes a tool.
 
+The rule also omits `Mcp-Method` and `MCP-Protocol-Version` from separate
+`tools/list` requests, and omits `Mcp-Name` from the named read probes. A valid
+control must reach the same method before an omission is judged. A missing
+version produces a finding only when a modern-shaped listing returns from an
+endpoint without a detected legacy wire. Other responses may be the permitted
+legacy fallback and remain inconclusive.
+
+For advertised prompts, a nonexistent Unicode name first proves that a valid
+Base64-encoded `Mcp-Name` reaches `prompts/get`. The rule then sends invalid
+Base64, invalid UTF-8, and wrong-case sentinel values with the same body. It
+does not report a failure if the valid encoded control could not reach the method.
+
 When the server advertises the beta Events extension, the rule also compares
 `Mcp-Name` on `events/poll` using a random nonexistent event name, empty
 arguments, and a null cursor. A `-32023` NotFound response establishes that
