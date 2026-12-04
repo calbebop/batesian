@@ -1,6 +1,6 @@
 # A2A Attack Rules
 
-Batesian ships **22 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
+Batesian ships **23 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to A2A-specific semantics
 (agent cards, JWS card signatures, tasks/contexts, push notifications, peer
@@ -142,6 +142,7 @@ report them not tested against a secured agent, and say so.
 | `a2a-jsonrpc-batch-bypass-001` | [JSON-RPC Batch Authentication Bypass](#a2a-jsonrpc-batch-bypass-001) | Medium / High | indicator or confirmed | CWE-288 |
 | `a2a-task-cancel-idor-001` | [Cross-Principal Task Cancellation](#a2a-task-cancel-idor-001) | High | indicator / policy-confirmed | CWE-639 / CWE-862 |
 | `a2a-task-enumeration-001` | [Cross-Credential Task Listing](#a2a-task-enumeration-001) | Medium | indicator | CWE-639 / CWE-200 |
+| `a2a-task-cursor-replay-001` | [Cross-Principal Task Cursor Replay](#a2a-task-cursor-replay-001) | High | confirmed | CWE-639 / CWE-200 |
 | `a2a-card-security-unenforced-001` | [Agent Card Declares Unenforced Authentication](#a2a-card-security-unenforced-001) | High | confirmed | CWE-287 / CWE-306 |
 | `a2a-push-callback-auth-001` | [Push Notification Missing Webhook Authentication](#a2a-push-callback-auth-001) | High | confirmed | CWE-345 |
 
@@ -843,6 +844,26 @@ task through the same binding before checking its listing. REST prefixes come
 from the agent card and are pinned to the target origin, not guessed.
 Findings report the matched owner task and number of returned IDs without
 copying those IDs or the list pages.
+
+---
+
+### a2a-task-cursor-replay-001
+
+**Cross-Principal Task Cursor Replay** | Severity: High | CWE-639 / CWE-200
+
+Tests whether a `ListTasks` page token issued to one principal can expose that
+principal's private task when another principal reuses it. The rule creates two
+disposable tasks, requests one task per page, and requires the marked task on a
+later owner page. The second principal's complete listing must omit that task.
+Direct `GetTask` requests by the second principal and an anonymous caller must
+both be denied. Only then does the rule replay the owner token with the same
+list filters and look for the exact task ID and private marker.
+
+The rule checks both principal directions on A2A v1 JSON-RPC and advertised
+HTTP+JSON bindings. Missing tokens, unstable or incomplete pagination, an
+unavailable task history, and ambiguous read controls are **not tested**. Task
+IDs, markers, and page tokens are omitted from findings. The created tasks may
+remain on the target because A2A has no task deletion operation.
 
 ---
 
