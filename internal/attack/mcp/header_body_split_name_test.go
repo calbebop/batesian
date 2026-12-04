@@ -180,13 +180,16 @@ func TestSplit_ReportsBothNameBearingReadMethods(t *testing.T) {
 	defer ts.Close()
 
 	findings, err := runSplitRule(t, ts)
-	if err != nil || len(findings) != 2 {
+	if err != nil || len(findings) != 3 {
 		t.Fatalf("both named reads: findings=%+v err=%v", findings, err)
 	}
 	for i, method := range []string{"resources/read", "prompts/get"} {
 		if !strings.Contains(findings[i].Evidence, "method: "+method) || findings[i].FingerprintKey != "name:"+method {
 			t.Errorf("missing independent %s finding: %+v", method, findings[i])
 		}
+	}
+	if findings[2].FingerprintKey != "name:malformed-encoding:prompts/get" {
+		t.Fatalf("missing encoded-name finding: %+v", findings[2])
 	}
 }
 
@@ -265,8 +268,10 @@ func TestSplit_McpNameMismatchWithoutPresenceEnforcementIsIndicator(t *testing.T
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator {
-		t.Errorf("accepted mismatch must be an indicator; got %d: %+v", len(findings), findings)
+	if len(findings) != 2 || findings[0].Confidence != attack.RiskIndicator ||
+		findings[0].FingerprintKey != "name:resources/read" ||
+		findings[1].FingerprintKey != "name:missing:resources/read" {
+		t.Errorf("accepted mismatch and missing name must be indicators; got %d: %+v", len(findings), findings)
 	}
 }
 
@@ -291,8 +296,8 @@ func TestSplit_EventsPollNameHeader(t *testing.T) {
 		incomplete bool
 		polls      int
 	}{
-		{"strict", 0, false, 2},
-		{"ignores", 1, false, 2},
+		{"strict", 0, false, 3},
+		{"ignores", 2, false, 3},
 		{"not-implemented", 0, true, 1},
 		{"generic-error", 0, true, 1},
 		{"unexpected-result", 0, true, 1},
@@ -380,17 +385,18 @@ func TestSplit_EventsPollNameHeader(t *testing.T) {
 			if len(calls) != tc.polls {
 				t.Fatalf("events/poll calls=%d, want %d", len(calls), tc.polls)
 			}
-			if tc.polls == 2 {
-				matched, mismatched := <-calls, <-calls
+			if tc.polls == 3 {
+				matched, mismatched, missing := <-calls, <-calls, <-calls
 				if matched.name != mismatched.name || matched.header != matched.name ||
-					mismatched.header != matched.name+"-different" {
-					t.Fatalf("name comparison was not controlled: matched=%+v mismatched=%+v", matched, mismatched)
+					mismatched.header != matched.name+"-different" || missing.name != matched.name || missing.header != "" {
+					t.Fatalf("name comparison was not controlled: matched=%+v mismatched=%+v missing=%+v", matched, mismatched, missing)
 				}
 			}
-			if tc.findings == 1 {
+			if tc.findings == 2 {
 				if findings[0].FingerprintKey != "name:events/poll" ||
-					strings.Contains(findings[0].Evidence, "batesian-missing-event-") {
-					t.Fatalf("Events finding identity or evidence: %+v", findings[0])
+					findings[1].FingerprintKey != "name:missing:events/poll" ||
+					strings.Contains(findings[0].Evidence+findings[1].Evidence, "batesian-missing-event-") {
+					t.Fatalf("Events finding identity or evidence: %+v", findings)
 				}
 			}
 		})

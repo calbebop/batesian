@@ -53,6 +53,14 @@ func (e *HeaderBodySplitExecutor) Execute(ctx context.Context, target string, op
 		}
 		record(e.probe(ctx, client, session))
 		record(e.probeVersion(ctx, client, session))
+		legacyEndpoint := false
+		for _, candidate := range sessions {
+			if candidate.Era == EraLegacy && candidate.Endpoint == session.Endpoint {
+				legacyEndpoint = true
+				break
+			}
+		}
+		record(e.probeMissingHeaders(ctx, client, session, legacyEndpoint))
 		record(e.probeName(ctx, client, session))
 	}
 	if !modernSeen {
@@ -182,6 +190,79 @@ func (e *HeaderBodySplitExecutor) toolsList(ctx context.Context, client *attack.
 	return accessUndetermined
 }
 
+func (e *HeaderBodySplitExecutor) probeMissingHeaders(ctx context.Context, client *attack.HTTPClient,
+	session mcpSession, legacyEndpoint bool) (findings []attack.Finding, tested bool, blocked string) {
+	if e.toolsList(ctx, client, session, nil) != accessGranted {
+		return nil, false, "matching tools/list control did not return a listing for missing-header probes"
+	}
+	var incomplete []string
+	switch e.toolsList(ctx, client, session, func(h map[string]string) { delete(h, "Mcp-Method") }) {
+	case accessGranted:
+		findings = append(findings, e.missingHeaderFinding(session, "Mcp-Method"))
+		tested = true
+	case accessRefused:
+		tested = true
+	default:
+		incomplete = append(incomplete, "missing Mcp-Method returned neither a listing nor 400/-32020")
+	}
+	switch missingVersion(ctx, client, session) {
+	case accessGranted:
+		if legacyEndpoint {
+			incomplete = append(incomplete, "missing MCP-Protocol-Version may have used the legacy wire")
+		} else {
+			findings = append(findings, e.missingHeaderFinding(session, "MCP-Protocol-Version"))
+			tested = true
+		}
+	case accessRefused:
+		tested = true
+	default:
+		incomplete = append(incomplete, "missing MCP-Protocol-Version did not return a modern listing or 400/-32020")
+	}
+	return findings, tested, strings.Join(incomplete, "; ")
+}
+
+func missingVersion(ctx context.Context, client *attack.HTTPClient, session mcpSession) accessVerdict {
+	resp, err := session.postShaping(ctx, client, 4, "tools/list", nil, func(h map[string]string) {
+		delete(h, "MCP-Protocol-Version")
+	})
+	if err != nil || resp == nil {
+		return accessUndetermined
+	}
+	body, ok := parseResponseBody(resp.Body)
+	if !ok || !matchesRPCID(body, 4) {
+		return accessUndetermined
+	}
+	if resp.StatusCode == http.StatusBadRequest && validRPCError(body) &&
+		rpcErrorCode(body["error"].(map[string]interface{})["code"]) == headerMismatchCode {
+		return accessRefused
+	}
+	if resp.IsSuccess() && modernAuthResult(resp.Body, "tools/list") {
+		return accessGranted
+	}
+	return accessUndetermined
+}
+
+func (e *HeaderBodySplitExecutor) missingHeaderFinding(session mcpSession, header string) attack.Finding {
+	legacyNote := ""
+	if header == "MCP-Protocol-Version" {
+		legacyNote = "\nlegacy wire at endpoint: not detected"
+	}
+	return attack.Finding{
+		RuleID:     e.rule.ID,
+		RuleName:   e.rule.Name,
+		Severity:   "medium",
+		Confidence: attack.RiskIndicator,
+		Title:      "MCP server accepts tools/list without " + header,
+		Description: fmt.Sprintf("At %s, a matching tools/list control and a request missing %s both returned a listing. "+
+			"MCP 2026-07-28 requires the header and a 400/-32020 rejection when it is missing. Gateway policy was not tested.",
+			session.Endpoint, header),
+		Evidence:       fmt.Sprintf("endpoint: %s\nmatching tools/list: listed\nmissing %s: listed%s", session.Endpoint, header, legacyNote),
+		Remediation:    e.rule.Remediation,
+		TargetURL:      session.Endpoint,
+		FingerprintKey: "missing:" + strings.ToLower(header),
+	}
+}
+
 // nameProbeSubject is absent from the target, keeping name probes read-only.
 const nameProbeSubject = "batesian-nonexistent-subject"
 
@@ -252,8 +333,68 @@ func (e *HeaderBodySplitExecutor) probeName(ctx context.Context, client *attack.
 		default:
 			incomplete = append(incomplete, "mismatched Mcp-Name request for "+np.method+" returned neither a dispatched answer nor 400/-32020")
 		}
+		missing := e.nameVerdict(ctx, client, session, np, params, func(h map[string]string) {
+			delete(h, "Mcp-Name")
+		})
+		switch missing {
+		case nameRejected:
+			tested = true
+		case nameDispatched:
+			findings = append(findings, e.nameMissingFinding(session, np))
+			tested = true
+		default:
+			incomplete = append(incomplete, "missing Mcp-Name request for "+np.method+" did not establish a header verdict")
+		}
+		if np.method == "prompts/get" {
+			f, ok, reason := e.probeEncodedName(ctx, client, session, np)
+			findings = append(findings, f...)
+			tested = tested || ok
+			if reason != "" {
+				incomplete = append(incomplete, reason)
+			}
+		}
 	}
 	return findings, tested, strings.Join(incomplete, "; ")
+}
+
+func (e *HeaderBodySplitExecutor) probeEncodedName(ctx context.Context, client *attack.HTTPClient,
+	session mcpSession, np nameBearingProbe) ([]attack.Finding, bool, string) {
+	params := map[string]interface{}{"name": nameProbeSubject + "-é"}
+	if e.nameVerdict(ctx, client, session, np, params, nil) != nameDispatched {
+		return nil, false, "encoded Mcp-Name control did not reach prompts/get"
+	}
+	variants := []struct{ name, value string }{
+		{"invalid Base64", "=?base64?%%%?="},
+		{"invalid UTF-8", "=?base64?//8=?="},
+		{"wrong-case sentinel", "=?Base64?YQ==?="},
+	}
+	var accepted, incomplete []string
+	tested := false
+	for _, variant := range variants {
+		verdict := e.nameVerdict(ctx, client, session, np, params, func(h map[string]string) {
+			h["Mcp-Name"] = variant.value
+		})
+		switch verdict {
+		case nameRejected:
+			tested = true
+		case nameDispatched:
+			accepted = append(accepted, variant.name)
+			tested = true
+		default:
+			incomplete = append(incomplete, variant.name)
+		}
+	}
+	if len(accepted) > 0 {
+		reason := ""
+		if len(incomplete) > 0 {
+			reason = "malformed encoded Mcp-Name was inconclusive for " + strings.Join(incomplete, ", ")
+		}
+		return []attack.Finding{e.nameMalformedFinding(session, accepted)}, tested, reason
+	}
+	if len(incomplete) > 0 {
+		return nil, tested, "malformed encoded Mcp-Name was inconclusive for " + strings.Join(incomplete, ", ")
+	}
+	return nil, tested, ""
 }
 
 // nameVerdict grades one shaped name-bearing call by which error came back.
@@ -335,6 +476,42 @@ func (e *HeaderBodySplitExecutor) nameMismatchFinding(session mcpSession, np nam
 		Remediation:    e.rule.Remediation,
 		TargetURL:      session.Endpoint,
 		FingerprintKey: "name:" + np.method,
+	}
+}
+
+func (e *HeaderBodySplitExecutor) nameMissingFinding(session mcpSession, np nameBearingProbe) attack.Finding {
+	return attack.Finding{
+		RuleID:     e.rule.ID,
+		RuleName:   e.rule.Name,
+		Severity:   "medium",
+		Confidence: attack.RiskIndicator,
+		Title:      "MCP server accepts " + np.method + " without Mcp-Name",
+		Description: fmt.Sprintf("At %s, a matching request for a nonexistent subject reached %s. "+
+			"The same request without Mcp-Name also reached that method. MCP 2026-07-28 requires 400/-32020. "+
+			"Gateway policy was not tested.", session.Endpoint, np.method),
+		Evidence: fmt.Sprintf("endpoint: %s\nmethod: %s\nmatching Mcp-Name: subject reached\n"+
+			"missing Mcp-Name: subject reached\nsubject: nonexistent control", session.Endpoint, np.method),
+		Remediation:    e.rule.Remediation,
+		TargetURL:      session.Endpoint,
+		FingerprintKey: "name:missing:" + np.method,
+	}
+}
+
+func (e *HeaderBodySplitExecutor) nameMalformedFinding(session mcpSession, accepted []string) attack.Finding {
+	return attack.Finding{
+		RuleID:     e.rule.ID,
+		RuleName:   e.rule.Name,
+		Severity:   "medium",
+		Confidence: attack.RiskIndicator,
+		Title:      "MCP server accepts a malformed encoded Mcp-Name",
+		Description: fmt.Sprintf("At %s, a valid Base64-encoded Mcp-Name reached prompts/get for a nonexistent subject. "+
+			"Malformed variants (%s) reached the same method. MCP 2026-07-28 requires 400/-32020. "+
+			"Gateway policy was not tested.", session.Endpoint, strings.Join(accepted, ", ")),
+		Evidence: fmt.Sprintf("endpoint: %s\nmethod: prompts/get\nvalid encoded Mcp-Name: subject reached\n"+
+			"accepted malformed variants: %s\nsubject: nonexistent control", session.Endpoint, strings.Join(accepted, ", ")),
+		Remediation:    e.rule.Remediation,
+		TargetURL:      session.Endpoint,
+		FingerprintKey: "name:malformed-encoding:prompts/get",
 	}
 }
 

@@ -5,16 +5,20 @@ info:
   severity: medium
   description: |
     On an advertised MCP 2026-07-28 wire, compares matching and mismatched
-    MCP-Protocol-Version and Mcp-Method headers on read-only tools/list requests.
-    It also compares Mcp-Name with the body on advertised resource and prompt
-    reads and an Events poll for a random nonexistent event type. It never
-    invokes tools or requests a known event type.
+    MCP-Protocol-Version and Mcp-Method headers on read-only tools/list requests,
+    then tests each missing header. It compares Mcp-Name with the body and tests
+    its absence on advertised resource and prompt reads and an Events poll for
+    a random nonexistent event type. For prompts, a valid encoded-name control
+    precedes malformed Base64-sentinel probes. It never invokes tools or
+    requests a known event type.
 
     A matching request must reach the method before a mismatch is judged.
     The expected mismatch response is HTTP 400 with JSON-RPC -32020. An
     accepted mismatch is a protocol indicator, not proof of gateway bypass.
-    Other errors leave that check untested. Legacy handshake wires have no
-    2026 header-validation requirement and are not graded by this rule.
+    Other errors leave that check untested. A missing version header is reported
+    only when a modern-shaped result returns from an endpoint without a detected
+    legacy wire; otherwise legacy fallback remains inconclusive. Legacy handshake
+    wires have no 2026 header-validation requirement and are not graded.
   references:
     - https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
     - https://modelcontextprotocol.io/seps/2243-http-standardization
