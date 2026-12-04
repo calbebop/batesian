@@ -1,0 +1,37 @@
+id: mcp-oauth-resource-metadata-001
+info:
+  name: MCP OAuth Protected Resource Metadata
+  author: batesian
+  severity: medium
+  description: |
+    Checks RFC 9728 discovery on a verified OAuth-gated MCP endpoint. The rule
+    requires a valid MCP response and an anonymous HTTP 401 Bearer challenge
+    before judging metadata. It follows a same-origin resource_metadata URL
+    from the challenge, or tries the path-specific well-known URI followed by
+    the root fallback. The document must be public JSON with an exact resource
+    binding and at least one authorization server. Ambiguous responses and
+    unverified authentication schemes remain inconclusive.
+
+  references:
+    - https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery
+    - https://www.rfc-editor.org/rfc/rfc9728
+    - https://cwe.mitre.org/data/definitions/436.html
+
+  tags:
+    - mcp
+    - oauth
+    - discovery
+    - rfc9728
+    - cwe-436
+
+attack:
+  protocol: mcp
+  type: mcp-oauth-resource-metadata
+
+remediation: |
+  Publish RFC 9728 protected resource metadata on the MCP resource origin.
+  If the endpoint has a path, serve its path-specific well-known URI or the
+  root fallback. A resource_metadata URL in the Bearer challenge must serve
+  the document it advertises. Return an application/json object whose resource
+  exactly matches the identifier used to discover it, and include a nonempty
+  authorization_servers array. Make the metadata readable without a token.
