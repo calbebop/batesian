@@ -61,12 +61,15 @@ func headerExpansionServer(t *testing.T, mode headerExpansionMode) *httptest.Ser
 			return
 		}
 		version := r.Header.Get("MCP-Protocol-Version")
-		if version != "2026-07-28" && !(version == "" && mode.missingVersion) {
+		validVersion := version == "2026-07-28" || version == "" && mode.missingVersion
+		if !validVersion {
 			writeError(http.StatusBadRequest, -32020, "HeaderMismatch: version")
 			return
 		}
 		methodHeader := r.Header.Get("Mcp-Method")
-		if methodHeader != call.Method && !(methodHeader == "" && mode.missingMethod && call.Method == "tools/list") {
+		validMethod := methodHeader == call.Method ||
+			methodHeader == "" && mode.missingMethod && call.Method == "tools/list"
+		if !validMethod {
 			writeError(http.StatusBadRequest, -32020, "HeaderMismatch: method")
 			return
 		}
