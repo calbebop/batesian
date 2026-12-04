@@ -79,10 +79,10 @@ func resourceMetadataExecutor() *mcpattack.OAuthResourceMetadataExecutor {
 	})
 }
 
-func runResourceMetadata(t *testing.T, endpoint string, token string) ([]attack.Finding, error) {
+func runResourceMetadata(t *testing.T, endpoint string) ([]attack.Finding, error) {
 	t.Helper()
 	opts := testOpts()
-	opts.Token = token
+	opts.Token = "good"
 	return resourceMetadataExecutor().Execute(context.Background(), endpoint, opts)
 }
 
@@ -116,7 +116,7 @@ func TestOAuthResourceMetadata_WellKnownLocations(t *testing.T) {
 			if tc.otherPath != "" {
 				fixture.metadata[tc.otherPath] = metadataResponse{body: tc.otherBody}
 			}
-			findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+			findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 			if err != nil || (len(findings) == 1) != tc.wantFinding {
 				t.Fatalf("findings=%v, err=%v", findings, err)
 			}
@@ -137,7 +137,7 @@ func TestOAuthResourceMetadata_AdvertisedURLTakesPriority(t *testing.T) {
 			}
 			fixture.metadata["/private-metadata?key=secret"] = metadataResponse{body: metadataDocument(resource, srv.URL)}
 			fixture.metadata["/.well-known/oauth-protected-resource/mcp"] = metadataResponse{body: metadataDocument(srv.URL+"/mcp", srv.URL)}
-			findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+			findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 			if err != nil || (len(findings) == 0) != valid {
 				t.Fatalf("findings=%v, err=%v", findings, err)
 			}
@@ -160,7 +160,7 @@ func TestOAuthResourceMetadata_IgnoresOtherChallengeMetadata(t *testing.T) {
 	fixture.metadata["/.well-known/oauth-protected-resource/mcp"] = metadataResponse{
 		body: metadataDocument(srv.URL+"/mcp", srv.URL),
 	}
-	findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+	findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("non-Bearer metadata pointer should not override well-known discovery: findings=%v, err=%v", findings, err)
 	}
@@ -186,7 +186,7 @@ func TestOAuthResourceMetadata_InvalidDocuments(t *testing.T) {
 			response := tc.response
 			response.body = strings.ReplaceAll(response.body, "PLACEHOLDER", srv.URL+"/mcp")
 			fixture.metadata["/.well-known/oauth-protected-resource/mcp"] = response
-			findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+			findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 			if err != nil || len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator {
 				t.Fatalf("findings=%v, err=%v", findings, err)
 			}
@@ -210,7 +210,7 @@ func TestOAuthResourceMetadata_MissingAndAmbiguous(t *testing.T) {
 			fixture := tc.fixture
 			srv := newResourceMetadataServer(t, &fixture)
 			defer srv.Close()
-			findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+			findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 			if (len(findings) == 1) != tc.wantFinding || errors.Is(err, attack.ErrInconclusive) != tc.wantUnknown {
 				t.Fatalf("findings=%v, err=%v", findings, err)
 			}
@@ -224,7 +224,7 @@ func TestOAuthResourceMetadata_NoMCPProof(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+	findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 	if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
 		t.Fatalf("generic OAuth challenge should be inconclusive: findings=%v, err=%v", findings, err)
 	}
@@ -240,7 +240,7 @@ func TestOAuthResourceMetadata_OffOriginChallenge(t *testing.T) {
 	fixture := &resourceMetadataFixture{challenge: `Bearer resource_metadata="` + outside.URL + `/metadata"`}
 	srv := newResourceMetadataServer(t, fixture)
 	defer srv.Close()
-	findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+	findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 	if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || outsideRequests != 0 {
 		t.Fatalf("off-origin metadata must not be fetched: findings=%v, err=%v, requests=%d", findings, err, outsideRequests)
 	}
@@ -253,7 +253,7 @@ func TestOAuthResourceMetadata_QueryBoundResource(t *testing.T) {
 	fixture.metadata["/.well-known/oauth-protected-resource/mcp?tenant=one"] = metadataResponse{
 		body: metadataDocument(srv.URL+"/mcp?tenant=one", srv.URL),
 	}
-	findings, err := runResourceMetadata(t, srv.URL+"/mcp?tenant=one", "good")
+	findings, err := runResourceMetadata(t, srv.URL+"/mcp?tenant=one")
 	if err != nil || len(findings) != 0 {
 		t.Fatalf("query-bound resource: findings=%v, err=%v", findings, err)
 	}
@@ -262,7 +262,7 @@ func TestOAuthResourceMetadata_QueryBoundResource(t *testing.T) {
 func TestOAuthResourceMetadata_ModernGate(t *testing.T) {
 	for _, openDiscovery := range []bool{true, false} {
 		srv := modernAuthServerWithDiscovery(t, func(auth string) bool { return auth == "Bearer good" }, openDiscovery)
-		findings, err := runResourceMetadata(t, srv.URL+"/mcp", "good")
+		findings, err := runResourceMetadata(t, srv.URL+"/mcp")
 		srv.Close()
 		if err != nil || len(findings) != 1 {
 			t.Fatalf("open discovery=%v: findings=%v, err=%v", openDiscovery, findings, err)
