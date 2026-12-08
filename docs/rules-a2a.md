@@ -463,9 +463,12 @@ When the card advertises streaming, the rule also samples the first
 `SubscribeToTask` event with a request timeout. It requires the owner's marked
 task as the initial event, anonymous denial, and a denied cross-principal
 `GetTask` before a matching cross-principal event becomes a confirmed finding.
-Terminal tasks, unsupported subscriptions, and missing initial events are not
-treated as proof of access. The rule does not test v0.3 gRPC. Findings omit
-task IDs and probe text.
+If the second principal's first event omits the marker, the rule opens two
+bounded streams and sends a marked follow-up to the owner's task. It reports a
+later matching event as an indicator only when the owner also receives it.
+Each stream is capped at 1 MiB and 32 events. Terminal tasks, unsupported
+subscriptions, and missing or unconfirmed updates are inconclusive. The rule
+does not test v0.3 gRPC. Findings omit task IDs and probe text.
 
 ---
 

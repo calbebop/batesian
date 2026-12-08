@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -178,8 +179,13 @@ func (e *GRPCTaskAccessExecutor) checkGRPCSubscribeScope(ctx context.Context, cl
 		return nil, fmt.Errorf("%w: cross-principal gRPC subscription was not judged", attack.ErrInconclusive)
 	}
 	if cross.found && !cross.matched {
-		return nil, fmt.Errorf("%w: cross-principal gRPC subscription omitted the private marker",
-			attack.ErrInconclusive)
+		later, laterErr := e.checkGRPCLaterSubscribe(ctx, client, timeout, target, tenant, owner, reader,
+			ownerHeaders, readerHeaders, taskID, marker)
+		if len(later) != 0 {
+			return later, laterErr
+		}
+		return nil, errors.Join(fmt.Errorf("%w: cross-principal gRPC subscription omitted the private marker",
+			attack.ErrInconclusive), laterErr)
 	}
 	if !cross.matched {
 		return nil, nil
