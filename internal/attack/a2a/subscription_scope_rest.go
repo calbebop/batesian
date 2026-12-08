@@ -113,8 +113,7 @@ func (e *SubscriptionScopeExecutor) probeRESTRoute(ctx context.Context, base str
 	switch otherStream.kind {
 	case subscriptionData:
 		if otherStream.contextID != ownerStream.contextID {
-			return nil, fmt.Errorf("%w: second principal's REST event did not match the owner's context",
-				attack.ErrInconclusive), true
+			break
 		}
 		method := "POST /tasks/{id}:subscribe"
 		readMethod := "GET /tasks/{id}"
@@ -125,10 +124,14 @@ func (e *SubscriptionScopeExecutor) probeRESTRoute(ctx context.Context, base str
 		return []attack.Finding{e.finding(base, owner, other, readMethod, method)}, nil, true
 	case subscriptionDenied:
 		return nil, nil, true
-	default:
-		return nil, fmt.Errorf("%w: second principal's REST subscription was unjudged",
-			attack.ErrInconclusive), true
 	}
+	later, laterErr := e.laterREST(ctx, base, subscribeURL, route, taskID, ownerRead.contextID, randID,
+		owner, other, clientA, clientB)
+	if len(later) != 0 {
+		return later, laterErr, true
+	}
+	return nil, errors.Join(fmt.Errorf("%w: second principal's REST subscription was unjudged",
+		attack.ErrInconclusive), laterErr), true
 }
 
 func (e *SubscriptionScopeExecutor) restTaskRequest(ctx context.Context, client *attack.HTTPClient,

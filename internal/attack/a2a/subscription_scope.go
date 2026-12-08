@@ -121,13 +121,20 @@ func (e *SubscriptionScopeExecutor) probeJSONRPCDirection(ctx context.Context, e
 		case subscriptionData:
 			if otherStream.contextID != ownerStream.contextID {
 				partial = errors.Join(partial, fmt.Errorf("%w: second principal's %s event did not match the owner's context", attack.ErrInconclusive, wire.subscribe))
-				continue
+			} else {
+				return []attack.Finding{e.finding(endpoint, owner, other, wire.get, wire.subscribe)}, partial
 			}
-			return []attack.Finding{e.finding(endpoint, owner, other, wire.get, wire.subscribe)}, partial
 		case subscriptionDenied:
 			// The owner can subscribe, while this principal cannot read or subscribe.
+			continue
 		default:
 			partial = errors.Join(partial, fmt.Errorf("%w: second principal's %s response was unjudged", attack.ErrInconclusive, wire.subscribe))
+		}
+		later, laterErr := e.laterJSONRPC(ctx, endpoint, taskID, ownerRead.contextID, randID,
+			wire.v1, wire.subscribe, owner, other, clientA, clientB)
+		partial = errors.Join(partial, laterErr)
+		if len(later) != 0 {
+			return later, partial
 		}
 	}
 	return nil, partial
