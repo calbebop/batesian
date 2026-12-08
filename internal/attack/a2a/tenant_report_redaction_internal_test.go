@@ -15,10 +15,10 @@ func TestTenantRouteFindingsRedactQueryAndKeepIdentity(t *testing.T) {
 	reader := attack.Principal{Name: "reader", Tenant: "B"}
 	first := e.crossBindingFinding("JSON-RPC to HTTP+JSON",
 		"https://agent.example/rpc?token=route-secret-one",
-		"https://agent.example/rest?token=route-secret-one", owner, reader, tenantRead{method: "GET /tasks/{id}"})
+		"https://agent.example/rest?token=route-secret-one", owner, reader, tenantRead{method: "GET /tasks/{id}"}, crossBindingRoutePair{})
 	second := e.crossBindingFinding("JSON-RPC to HTTP+JSON",
 		"https://agent.example/rpc?token=route-secret-two",
-		"https://agent.example/rest?token=route-secret-two", owner, reader, tenantRead{method: "GET /tasks/{id}"})
+		"https://agent.example/rest?token=route-secret-two", owner, reader, tenantRead{method: "GET /tasks/{id}"}, crossBindingRoutePair{})
 	if first.FingerprintKey != second.FingerprintKey {
 		t.Fatalf("query changed finding identity: %q vs %q", first.FingerprintKey, second.FingerprintKey)
 	}

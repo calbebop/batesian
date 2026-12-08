@@ -177,8 +177,11 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 	}{
 		{"vulnerable", "vulnerable", "A", "B", 2, false},
 		{"protected", "protected", "A", "B", 0, false},
-		{"unmapped", "vulnerable", "unknown", "B", 0, true},
-		{"single tenant", "vulnerable", "A", "", 0, true},
+		{"unmapped", "vulnerable", "unknown", "B", 1, true},
+		{"single tenant", "vulnerable", "A", "", 1, true},
+		{"single tenant protected", "protected", "A", "", 0, true},
+		{"mixed vulnerable", "vulnerable", "A", "B", 4, false},
+		{"mixed protected", "protected", "A", "B", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var server *httptest.Server
@@ -191,6 +194,9 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 					interfaces := []any{map[string]string{"url": server.URL + "/agent", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": tc.firstTenant}}
 					if tc.secondTenant != "" {
 						interfaces = append(interfaces, map[string]string{"url": server.URL + "/agent", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": tc.secondTenant})
+					}
+					if strings.HasPrefix(tc.name, "mixed ") {
+						interfaces = append(interfaces, map[string]string{"url": server.URL + "/agent", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"supportedInterfaces": interfaces})
 					return
@@ -205,7 +211,8 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 						} `json:"message"`
 					}
 					who := tenantOf(r)
-					if json.NewDecoder(r.Body).Decode(&body) != nil || body.Tenant != who || who == "" || len(body.Message.Parts) == 0 {
+					if json.NewDecoder(r.Body).Decode(&body) != nil || who == "" || len(body.Message.Parts) == 0 ||
+						body.Tenant != who && !(body.Tenant == "" && strings.HasPrefix(tc.name, "mixed ")) {
 						mu.Lock()
 						badRoute = true
 						mu.Unlock()
@@ -229,7 +236,8 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 				id := strings.TrimPrefix(r.URL.Path, "/agent/tasks/")
 				who := tenantOf(r)
 				queryTenant := r.URL.Query().Get("tenant")
-				if queryTenant == "" || queryTenant != strings.TrimPrefix(id, "task-") {
+				if queryTenant != strings.TrimPrefix(id, "task-") &&
+					!(queryTenant == "" && strings.HasPrefix(tc.name, "mixed ")) {
 					mu.Lock()
 					badRoute = true
 					mu.Unlock()
@@ -262,6 +270,15 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 			if len(findings) != tc.findings || errors.Is(err, attack.ErrInconclusive) != tc.inconclusive ||
 				err != nil && !tc.inconclusive {
 				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			assertUniqueFindingIdentities(t, findings)
+			if tc.secondTenant == "" || tc.firstTenant == "unknown" {
+				for _, finding := range findings {
+					if finding.Confidence != attack.RiskIndicator || finding.Severity != "medium" ||
+						!strings.Contains(finding.Evidence, "reader own-route control: unavailable") {
+						t.Fatalf("single-route finding overstated its controls: %+v", finding)
+					}
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()

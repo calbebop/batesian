@@ -393,12 +393,14 @@ produce a finding.
 
 The rule tests JSON-RPC and advertised HTTP+JSON `POST /message:send` and
 `GET /tasks/{id}` routes, with `/v1` prefixes for v0.3. When a v1 interface
-advertises `tenant`, both principals need distinct routes at the same URL that
-match their configured labels. A missing or ambiguous match is not tested. REST
-and JSON-RPC reads use the task owner's advertised tenant route, including
-cross-principal and anonymous controls. REST reads request up to ten history
-messages. JSON-RPC tasks can feed chained rules;
-REST tasks are tested separately for same-binding reads.
+advertises `tenant`, the rule uses that exact value in each request. It checks
+unscoped and matching scoped routes independently, even at the same URL.
+Distinct routes for both configured tenants support confirmed findings. With
+only one matching scoped route, the rule can test that owner's task against the
+other credential, but reports a medium indicator because it cannot validate
+the reader's own route. Missing or unmatched routes remain incomplete. REST
+reads request up to ten history messages. JSON-RPC tasks can feed chained
+rules; REST tasks are tested separately for same-binding reads.
 When a card advertises v1.0 and v0.3 JSON-RPC at the same unscoped URL, a
 version-specific finding also requires the owner to read the same marked task
 through both versions, the other principal to be denied by v1.0 `GetTask` and
@@ -412,16 +414,17 @@ For a card that advertises both v1.0 JSON-RPC and HTTP+JSON, the rule also
 tests the same task across up to four matching interface pairs in advertised order,
 with both bindings and both principal ownership directions. A finding from one
 direction is retained when another is incomplete. Additional pairs are reported
-as not tested. Scoped pairs need distinct routes on both bindings that match
-the configured tenant labels.
+as not tested. Each binding independently selects an unscoped route or distinct
+routes matching both configured tenants, so mixed scoped and unscoped pairs
+are checked when both sides have a usable selection.
 The owner task uses its owner's route on both bindings; the second-principal
 control task uses the second principal's route.
 A cross-binding finding requires both principals to read their own probe text
 on the source. The owner must read it on the destination, the other principal
 must be denied on the source, and an anonymous destination read must be denied.
 The other principal's destination read must return the owner's task ID and text.
-Single scoped routes, mixed scoped and unscoped routes, missing cross-binding
-owner reads, and unsupported routes are reported as not tested.
+Single scoped routes without a second tenant route, missing cross-binding
+owner reads, and unsupported routes are reported as incomplete.
 Cross-binding findings omit task IDs, probe text, and route query values.
 Their SARIF identities include the interface pair without its query values.
 
@@ -434,22 +437,25 @@ Their SARIF identities include the interface pair without its query values.
 This opt-in v1.0 rule checks one advertised gRPC endpoint. Set
 `--a2a-grpc-target grpcs://host:port` or `a2a_grpc_target` in `batesian.yaml`.
 Plaintext `grpc://` is accepted only for loopback fixtures. The configured
-address must match a v1.0 gRPC interface in the target's HTTP Agent Card. If
-the address advertises tenant routing, each principal needs a distinct route
-whose `tenant` exactly matches its configured label. Each task operation uses
-the task owner's route, including cross-principal and anonymous controls.
+address must match a v1.0 gRPC interface in the target's HTTP Agent Card.
+Unscoped and matching scoped routes are checked independently. Each task
+operation uses its selected interface's `tenant` value, including
+cross-principal and anonymous controls.
 The card alone never authorizes a connection to another host or port. A config
 value is tied to the `target` in the same file. Explicit `--proxy` is not
 supported by this prototype.
 
-Two principals need distinct credentials and tenant labels. Each creates a
-task and reads its own unique text. The rule checks access in both directions.
+Two principals need distinct credentials and tenant labels. On paired or
+unscoped routes, each creates a task and reads its own unique text. The rule
+checks access in both directions.
 Each direction needs its own explicitly denied anonymous control before a
 cross-tenant read can produce a confirmed finding. An inconclusive direction
 does not discard a finding from the other direction. Public tasks and
 unverified owner reads cannot produce confirmed findings. Direct `Message`
-replies and unsupported calls are not tested. Mixed scoped and unscoped routes,
-missing principal routes, and empty tenant values are incomplete coverage.
+replies and unsupported calls are not tested. A single matching scoped route
+supports a direct `GetTask` check with owner and anonymous controls. Exposure
+there is a medium indicator because the other principal has no advertised
+own-task route. Unmatched routes and empty tenant values remain incomplete.
 After a denied cross-principal `GetTask`, the rule walks up to three `ListTasks`
 pages per caller with a maximum page size of 100. It requires the owner's
 exact task ID and private marker in the list, then checks that anonymous

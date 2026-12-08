@@ -17,6 +17,13 @@ import (
 func crossBindingServer(mode string) *httptest.Server {
 	type task struct{ owner, source, marker string }
 	behavior := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(mode, "query-routes-"), "scoped-"), "routed-")
+	if mode == "routed-mixed-rest-leak" {
+		behavior = "rest-leak"
+	} else if mode == "routed-mixed-rpc-leak" {
+		behavior = "rpc-leak"
+	} else if mode == "routed-three-binding-rest-leak" {
+		behavior = "rest-leak"
+	}
 	scoped := strings.HasPrefix(mode, "scoped-")
 	routed := strings.HasPrefix(mode, "routed-")
 	queryRoutes := strings.HasPrefix(mode, "query-routes-")
@@ -63,10 +70,10 @@ func crossBindingServer(mode string) *httptest.Server {
 				if mode != "routed-missing-rest" {
 					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": "B"})
 				}
-				if mode == "routed-mixed-rpc" {
+				if mode == "routed-mixed-rpc" || mode == "routed-mixed-rpc-leak" {
 					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
 				}
-				if mode == "routed-mixed-rest" {
+				if mode == "routed-mixed-rest" || mode == "routed-mixed-rest-leak" {
 					interfaces = append(interfaces, map[string]string{"url": server.URL + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
 				}
 			}
@@ -95,6 +102,11 @@ func crossBindingServer(mode string) *httptest.Server {
 						interfaces = append(interfaces, map[string]string{"url": fmt.Sprintf("%s/missing-%d", server.URL, i), "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
 					}
 				}
+			}
+			if mode == "routed-three-binding-rest-leak" {
+				interfaces = append(interfaces, map[string]string{
+					"url": "grpc://127.0.0.1:1", "protocolBinding": "GRPC", "protocolVersion": "1.0",
+				})
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"supportedInterfaces": interfaces})
@@ -286,6 +298,9 @@ func TestMultiTenantCrossBindingTaskReads(t *testing.T) {
 		{"routed-missing-rest", 0, true},
 		{"routed-mixed-rpc", 0, true},
 		{"routed-mixed-rest", 0, true},
+		{"routed-mixed-rpc-leak", 2, true},
+		{"routed-mixed-rest-leak", 2, true},
+		{"routed-three-binding-rest-leak", 2, false},
 		{"multi-rest", 2, false},
 		{"multi-rest-both-leak", 4, false},
 		{"multi-rest-first-unsupported", 2, true},

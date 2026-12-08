@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -55,12 +57,12 @@ func tenantServerWithCard(mode, cardMode string) *httptest.Server {
 				interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/legacy", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"})
 			case "scoped":
 				interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "0.3", "tenant": "A"})
-			case "dual-scoped", "single-scoped", "mixed-scoped":
+			case "dual-scoped", "single-scoped", "mixed-scoped", "mixed-open":
 				interfaces[0]["tenant"] = "A"
 				if cardMode != "single-scoped" {
 					interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0", "tenant": "B"})
 				}
-				if cardMode == "mixed-scoped" {
+				if cardMode == "mixed-scoped" || cardMode == "mixed-open" {
 					interfaces = append(interfaces, map[string]string{"url": "http://" + r.Host + "/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
 				}
 			}
@@ -347,8 +349,10 @@ func TestMultiTenantSharedJSONRPCTenantURL(t *testing.T) {
 	}{
 		{"protected", "secure", "dual-scoped", 0, false},
 		{"vulnerable", "vulnerable", "dual-scoped", 2, false},
-		{"single route", "vulnerable", "single-scoped", 0, true},
-		{"mixed routes", "vulnerable", "mixed-scoped", 0, true},
+		{"single route", "vulnerable", "single-scoped", 1, true},
+		{"single public route", "open", "single-scoped", 0, true},
+		{"mixed routes", "vulnerable", "mixed-scoped", 2, true},
+		{"mixed independent routes", "vulnerable", "mixed-open", 4, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := tenantServerWithCard(tc.mode, tc.cardMode)
@@ -359,7 +363,54 @@ func TestMultiTenantSharedJSONRPCTenantURL(t *testing.T) {
 				t.Fatalf("findings=%+v err=%v", findings, err)
 			}
 			assertUniqueFindingIdentities(t, findings)
+			if tc.cardMode == "single-scoped" && len(findings) > 0 {
+				if findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" ||
+					!strings.Contains(findings[0].Evidence, "reader own-route control: unavailable") {
+					t.Fatalf("single-route finding overstated its controls: %+v", findings[0])
+				}
+			}
 		})
+	}
+}
+
+func TestMultiTenantChecksEachAdvertisedJSONRPCURL(t *testing.T) {
+	secure := tenantServer("secure")
+	defer secure.Close()
+	leaky := tenantServer("vulnerable")
+	defer leaky.Close()
+	secureURL, _ := url.Parse(secure.URL)
+	leakyURL, _ := url.Parse(leaky.URL)
+	secureProxy := httputil.NewSingleHostReverseProxy(secureURL)
+	leakyProxy := httputil.NewSingleHostReverseProxy(leakyURL)
+	var cardServer *httptest.Server
+	cardServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/agent-card.json":
+			writeJSON(w, map[string]any{"supportedInterfaces": []any{
+				map[string]string{"url": cardServer.URL + "/secure", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+				map[string]string{"url": cardServer.URL + "/leaky", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+			}})
+		case "/secure", "/leaky":
+			proxy := secureProxy
+			if r.URL.Path == "/leaky" {
+				proxy = leakyProxy
+			}
+			r.URL.Path, r.URL.RawPath = "/", ""
+			proxy.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer cardServer.Close()
+	findings, err := a2a.NewMultiTenantIsolationExecutor(testRuleCtx()).Execute(t.Context(), cardServer.URL,
+		mtOpts(tenantPrincipals()...))
+	if err != nil || len(findings) != 2 {
+		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+	for _, finding := range findings {
+		if !strings.Contains(finding.TargetURL, "/leaky") {
+			t.Fatalf("finding came from the protected route: %+v", finding)
+		}
 	}
 }
 
@@ -483,7 +534,7 @@ func TestMultiTenant_VersionAttribution(t *testing.T) {
 	}{
 		{"dual advertised versions", "version-denied", "dual", true, 2, false},
 		{"unadvertised legacy version", "version-denied", "single", false, 2, false},
-		{"versions on different URLs", "version-denied", "split", false, 2, false},
+		{"versions on different URLs", "version-denied", "split", false, 2, true},
 		{"tenant scoped route", "version-denied", "scoped", false, 2, false},
 		{"v1 redacted rather than denied", "version-v1-redacted", "dual", false, 2, false},
 		{"v1 read unresolved", "version-v1-error", "dual", false, 2, true},
