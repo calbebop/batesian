@@ -71,9 +71,10 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 			endpoint.AppendPath(vars.BaseURL, cardPathPrimary), cardHeaders)
 		if opts.Recorder != nil {
 			for _, method := range []string{
-				"SendMessage", "SendMessage", "GetTask", "GetTask", "GetTask", "GetTask", "GetTask", "GetTask",
+				"SendMessage", "SendMessage", "SendMessage", "SendMessage", "GetTask", "GetTask", "GetTask", "GetTask", "GetTask", "GetTask",
 				"ListTasks", "ListTasks", "ListTasks", "ListTasks", "ListTasks", "ListTasks",
-				"SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask",
+				"SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask",
+				"SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask", "SubscribeToTask",
 			} {
 				opts.Recorder.RecordGRPC(opts.A2AGRPCTarget, method)
 			}

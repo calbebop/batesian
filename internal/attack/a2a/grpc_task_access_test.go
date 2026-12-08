@@ -28,11 +28,18 @@ type grpcTaskFixture struct {
 	a2asrv.RequestHandler
 	mu                        sync.Mutex
 	tasks                     map[a2a.TaskID]*a2a.Task
+	updates                   map[a2a.TaskID]*grpcFixtureUpdate
 	mode                      string
 	scoped                    bool
 	routed                    bool
 	calls                     int
 	listCalls, subscribeCalls int
+}
+
+type grpcFixtureUpdate struct {
+	marker string
+	ready  chan struct{}
+	sent   bool
 }
 
 func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageRequest) (a2a.SendMessageResult, error) {
@@ -46,9 +53,34 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 	if req == nil || !f.validTenant(req.Tenant, who) || req.Message == nil || len(req.Message.Parts) == 0 {
 		return nil, a2a.ErrInvalidParams
 	}
+	if strings.HasPrefix(f.mode, "subscribe-later-") && req.Message.TaskID != "" {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		task := f.tasks[req.Message.TaskID]
+		update := f.updates[req.Message.TaskID]
+		if task == nil || update == nil || update.sent || req.Message.ContextID != task.ContextID ||
+			f.mode == "subscribe-later-update-denied" {
+			return nil, a2a.ErrTaskNotFound
+		}
+		owner := "A"
+		if strings.Contains(task.History[0].Parts[0].Text(), "reader") {
+			owner = "B"
+		}
+		if who != owner || !f.validTenant(req.Tenant, owner) {
+			return nil, a2a.ErrTaskNotFound
+		}
+		update.marker = req.Message.Parts[0].Text()
+		update.sent = true
+		close(update.ready)
+		copy := *task
+		return &copy, nil
+	}
 	task := a2a.NewSubmittedTask(req.Message, req.Message)
 	f.mu.Lock()
 	f.tasks[task.ID] = task
+	if strings.HasPrefix(f.mode, "subscribe-later-") {
+		f.updates[task.ID] = &grpcFixtureUpdate{ready: make(chan struct{})}
+	}
 	f.mu.Unlock()
 	return task, nil
 }
@@ -191,9 +223,10 @@ func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.Subscrib
 			yield(nil, a2a.ErrUnauthenticated)
 			return
 		}
+		later := strings.HasPrefix(f.mode, "subscribe-later-")
 		crossSample := who == "B" && owner == "A" &&
 			(f.mode == "subscribe-timeout" || f.mode == "subscribe-wrong-id" || f.mode == "subscribe-no-marker")
-		if who != "" && who != owner && f.mode != "subscribe-leak" && !crossSample {
+		if who != "" && who != owner && f.mode != "subscribe-leak" && !crossSample && !later {
 			yield(nil, a2a.ErrTaskNotFound)
 			return
 		}
@@ -209,10 +242,55 @@ func (f *grpcTaskFixture) SubscribeToTask(ctx context.Context, req *a2a.Subscrib
 		if crossSample && f.mode == "subscribe-no-marker" {
 			copy.History = nil
 		}
+		if later && who != owner {
+			copy.History = nil
+		}
 		if f.mode == "subscribe-terminal-event" {
 			copy.Status = a2a.TaskStatus{State: a2a.TaskStateCompleted}
 		}
-		yield(&copy, nil)
+		if !yield(&copy, nil) || !later {
+			return
+		}
+		f.mu.Lock()
+		update := f.updates[req.ID]
+		f.mu.Unlock()
+		if update == nil {
+			return
+		}
+		select {
+		case <-update.ready:
+		case <-ctx.Done():
+			return
+		}
+		f.mu.Lock()
+		marker := update.marker
+		f.mu.Unlock()
+		ownerSuppressed := f.mode == "subscribe-later-no-owner-update" && who == owner
+		crossSuppressed := f.mode == "subscribe-later-no-cross-update" && who != owner
+		if ownerSuppressed || crossSuppressed {
+			return
+		}
+		updateID, contextID := task.ID, task.ContextID
+		if f.mode == "subscribe-later-wrong-task" && who != owner {
+			updateID = "unrelated-task"
+		}
+		if f.mode == "subscribe-later-wrong-context" && who != owner {
+			contextID = "unrelated-context"
+		}
+		if f.mode == "subscribe-later-flood" && who != owner {
+			for i := 0; i < 40; i++ {
+				unrelated := &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID,
+					Status: a2a.TaskStatus{State: a2a.TaskStateWorking,
+						Message: a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("unrelated update"))}}
+				if !yield(unrelated, nil) {
+					return
+				}
+			}
+		}
+		status := &a2a.TaskStatusUpdateEvent{TaskID: updateID, ContextID: contextID,
+			Status: a2a.TaskStatus{State: a2a.TaskStateWorking,
+				Message: a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(marker))}}
+		yield(status, nil)
 	}
 }
 
@@ -266,7 +344,7 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		t.Fatal(err)
 	}
 	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
-	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), mode: behavior,
+	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), updates: make(map[a2a.TaskID]*grpcFixtureUpdate), mode: behavior,
 		scoped: strings.HasPrefix(mode, "scoped-"), routed: strings.HasPrefix(mode, "routed-")}
 	var serverOptions []grpc.ServerOption
 	if strings.HasPrefix(mode, "tls-") {
@@ -418,6 +496,13 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"subscribe-terminal-event", 0, true},
 		{"subscribe-public", 0, true},
 		{"subscribe-timeout", 0, true},
+		{"subscribe-later-leak", 2, true},
+		{"subscribe-later-no-owner-update", 0, true},
+		{"subscribe-later-no-cross-update", 0, true},
+		{"subscribe-later-wrong-task", 0, true},
+		{"subscribe-later-wrong-context", 0, true},
+		{"subscribe-later-flood", 0, true},
+		{"subscribe-later-update-denied", 0, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			behavior := strings.TrimPrefix(strings.TrimPrefix(tc.mode, "scoped-"), "routed-")
@@ -461,7 +546,11 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 			}
 			listCalls, subscribeCalls := fixture.listCalls, fixture.subscribeCalls
 			fixture.mu.Unlock()
-			if listCalls > 10 || subscribeCalls > 6 ||
+			maxSubscriptions := 6
+			if strings.HasPrefix(behavior, "subscribe-later-") || behavior == "subscribe-no-marker" {
+				maxSubscriptions = 10
+			}
+			if listCalls > 10 || subscribeCalls > maxSubscriptions ||
 				!strings.HasPrefix(behavior, "subscribe-") && subscribeCalls != 0 {
 				t.Fatalf("unbounded or unadvertised calls: list=%d subscribe=%d", listCalls, subscribeCalls)
 			}
@@ -475,6 +564,9 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 				}
 				if strings.HasPrefix(behavior, "subscribe-") {
 					wantAnonymous = "anonymous subscription: denied"
+				}
+				if strings.HasPrefix(behavior, "subscribe-later-") {
+					wantConfidence = attack.RiskIndicator
 				}
 				if finding.Confidence != wantConfidence || !strings.Contains(finding.Evidence, wantAnonymous) {
 					t.Fatalf("finding lacked controls: %+v", finding)
@@ -535,7 +627,7 @@ func TestGRPCTaskAccessDryRunSendsNothing(t *testing.T) {
 			{Name: "reader", Tenant: "B", Token: "token-b"},
 		},
 	})
-	if err != nil || cardReads.Load() != 0 || len(recorder.Requests()) != 21 {
+	if err != nil || cardReads.Load() != 0 || len(recorder.Requests()) != 27 {
 		t.Fatalf("dry run err=%v card reads=%d plan=%+v", err, cardReads.Load(), recorder.Requests())
 	}
 	fixture.mu.Lock()
