@@ -344,6 +344,12 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		t.Fatal(err)
 	}
 	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
+	switch mode {
+	case "routed-mixed-vulnerable", "routed-missing-vulnerable", "routed-three-binding-vulnerable":
+		behavior = "vulnerable"
+	case "routed-missing-public":
+		behavior = "public"
+	}
 	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), updates: make(map[a2a.TaskID]*grpcFixtureUpdate), mode: behavior,
 		scoped: strings.HasPrefix(mode, "scoped-"), routed: strings.HasPrefix(mode, "routed-")}
 	var serverOptions []grpc.ServerOption
@@ -389,7 +395,7 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 			iface["tenant"] = "A"
 		}
 		interfaces := []any{iface}
-		if fixture.routed && mode != "routed-missing" {
+		if fixture.routed && !strings.HasPrefix(mode, "routed-missing") {
 			other := "B"
 			if mode == "routed-unmatched" {
 				other = "C"
@@ -398,7 +404,7 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": other,
 			})
 		}
-		if mode == "routed-mixed" {
+		if mode == "routed-mixed" || mode == "routed-mixed-vulnerable" {
 			interfaces = append(interfaces, map[string]string{
 				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address,
 			})
@@ -420,6 +426,11 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 			interfaces = append(interfaces, map[string]string{
 				"protocolBinding": "GRPC", "protocolVersion": "1.0", "url": address, "tenant": "",
 			})
+		}
+		if mode == "routed-three-binding-vulnerable" {
+			interfaces = append(interfaces,
+				map[string]string{"protocolBinding": "JSONRPC", "protocolVersion": "1.0", "url": "http://" + r.Host + "/unused-rpc"},
+				map[string]string{"protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "url": "http://" + r.Host + "/unused-rest"})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -468,8 +479,12 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 		{"scoped-list-leak", 0, true},
 		{"scoped-subscribe-leak", 0, true},
 		{"routed-missing", 0, true},
+		{"routed-missing-vulnerable", 1, true},
+		{"routed-missing-public", 0, true},
 		{"routed-unmatched", 0, true},
 		{"routed-mixed", 0, true},
+		{"routed-mixed-vulnerable", 2, true},
+		{"routed-three-binding-vulnerable", 2, false},
 		{"routed-empty", 0, true},
 		{"routed-protected", 0, true},
 		{"routed-vulnerable", 2, false},
@@ -568,6 +583,12 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 				if strings.HasPrefix(behavior, "subscribe-later-") {
 					wantConfidence = attack.RiskIndicator
 				}
+				if tc.mode == "routed-missing-vulnerable" {
+					wantConfidence = attack.RiskIndicator
+					if finding.Severity != "medium" || !strings.Contains(finding.Evidence, "reader own-route control: unavailable") {
+						t.Fatalf("single-route finding overstated its controls: %+v", finding)
+					}
+				}
 				if finding.Confidence != wantConfidence || !strings.Contains(finding.Evidence, wantAnonymous) {
 					t.Fatalf("finding lacked controls: %+v", finding)
 				}
@@ -582,10 +603,7 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 				t.Fatalf("public reverse task suppressed forward finding: %+v", findings[0])
 			}
 			if tc.mode == "card-mismatch" || tc.mode == "card-scheme-mismatch" ||
-				tc.mode == "card-path" || tc.mode == "mixed-tenants" ||
-				strings.HasPrefix(tc.mode, "scoped-") ||
-				tc.mode == "routed-missing" || tc.mode == "routed-unmatched" ||
-				tc.mode == "routed-mixed" || tc.mode == "routed-empty" {
+				tc.mode == "card-path" || strings.HasPrefix(tc.mode, "scoped-") {
 				fixture.mu.Lock()
 				calls := fixture.calls
 				fixture.mu.Unlock()

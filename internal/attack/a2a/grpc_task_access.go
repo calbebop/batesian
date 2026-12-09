@@ -82,8 +82,8 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 		return nil, nil
 	}
 	card, ok := grpcDiscoveryCard(ctx, principalClient(opts, vars, owner), vars.BaseURL, owner.Headers)
-	ownerRoute, readerRoute, matched := grpcCardRoutes(card, grpcTarget, owner.Tenant, reader.Tenant)
-	if !ok || !matched {
+	routes, routeIncomplete := grpcCardRoutes(card, grpcTarget, owner.Tenant, reader.Tenant)
+	if !ok || len(routes) == 0 {
 		return nil, fmt.Errorf("%w: no unambiguous advertised A2A v1.0 gRPC routes match both tenants at %s",
 			attack.ErrInconclusive, grpcTarget.Address)
 	}
@@ -100,6 +100,40 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 	}
 	defer conn.Close()
 	client := a2apb.NewA2AServiceClient(conn)
+	var findings []attack.Finding
+	var incomplete error
+	if routeIncomplete {
+		incomplete = fmt.Errorf("%w: some advertised gRPC tenant routes could not be paired with the configured principals",
+			attack.ErrInconclusive)
+	}
+	for _, route := range routes {
+		var routeFindings []attack.Finding
+		var routeErr error
+		if route.single {
+			routeFindings, routeErr = e.probeGRPCSingleRoute(ctx, client, requestTimeout, opts, vars,
+				owner, reader, ownerHeaders, readerHeaders, route)
+		} else {
+			routeFindings, routeErr = e.probeGRPCRoute(ctx, client, requestTimeout, opts, vars, card,
+				owner, reader, ownerHeaders, readerHeaders, route)
+		}
+		for i := range routeFindings {
+			if route.single {
+				routeFindings[i].FingerprintKey += ":single-scoped"
+			} else if len(routes) > 1 && route.scoped {
+				routeFindings[i].FingerprintKey += ":scoped"
+			}
+		}
+		findings = append(findings, routeFindings...)
+		incomplete = errors.Join(incomplete, routeErr)
+	}
+	return findings, incomplete
+}
+
+func (e *GRPCTaskAccessExecutor) probeGRPCRoute(ctx context.Context, client a2apb.A2AServiceClient,
+	requestTimeout time.Duration, opts attack.Options, vars attack.Vars, card a2aDiscoveryCard,
+	owner, reader attack.Principal, ownerHeaders, readerHeaders map[string]string,
+	route grpcCardRoute) ([]attack.Finding, error) {
+	ownerRoute, readerRoute := route.owner, route.reader
 	ownerMarker := "batesian grpc owner " + vars.RandID
 	readerMarker := "batesian grpc reader " + vars.RandID
 	ownerTask, err := grpcCreateTask(ctx, client, requestTimeout, ownerHeaders, ownerRoute, ownerMarker, vars.RandID+"-owner")
@@ -164,6 +198,45 @@ func (e *GRPCTaskAccessExecutor) Execute(ctx context.Context, target string, opt
 	return findings, incomplete
 }
 
+func (e *GRPCTaskAccessExecutor) probeGRPCSingleRoute(ctx context.Context, client a2apb.A2AServiceClient,
+	requestTimeout time.Duration, opts attack.Options, vars attack.Vars,
+	owner, reader attack.Principal, ownerHeaders, readerHeaders map[string]string,
+	route grpcCardRoute) ([]attack.Finding, error) {
+	if route.ownerIndex == 1 {
+		owner, reader = reader, owner
+		ownerHeaders, readerHeaders = readerHeaders, ownerHeaders
+	}
+	marker := "batesian grpc owner " + vars.RandID
+	taskID, err := grpcCreateTask(ctx, client, requestTimeout, ownerHeaders, route.owner, marker, vars.RandID+"-single")
+	if err != nil {
+		return nil, err
+	}
+	ownerRead := grpcReadTask(ctx, client, requestTimeout, ownerHeaders, route.owner, taskID, marker)
+	anonymous := grpcReadTask(ctx, client, requestTimeout, nil, route.owner, taskID, marker)
+	otherRead := grpcReadTask(ctx, client, requestTimeout, readerHeaders, route.reader, taskID, marker)
+	if ownerRead.location == "" || anonymous.location != "" || anonymous.unknown || !anonymous.denied {
+		return nil, fmt.Errorf("%w: single-route gRPC task lacked an owner read or anonymous denial",
+			attack.ErrInconclusive)
+	}
+	if otherRead.location != "" {
+		finding := e.finding(opts.A2AGRPCTarget, owner, reader, otherRead)
+		finding.Severity = "medium"
+		finding.Confidence = attack.RiskIndicator
+		finding.Title = "A2A gRPC task content returned on a single scoped route to another principal"
+		finding.Description = fmt.Sprintf("Principal %q received principal %q's probe text on an interface advertised for tenant %q. No separate route was advertised to validate the reader's tenant assignment.",
+			reader.Name, owner.Name, owner.Tenant)
+		finding.Evidence += "\nreader own-route control: unavailable"
+		finding.Chain[1].Action = "send request with a distinct configured credential"
+		finding.Chain[1].Outcome = "reader tenant assignment unverified"
+		return []attack.Finding{finding}, nil
+	}
+	if otherRead.unknown || !otherRead.denied {
+		return nil, fmt.Errorf("%w: cross-tenant gRPC read on a single scoped route was not judged",
+			attack.ErrInconclusive)
+	}
+	return nil, nil
+}
+
 func grpcDiscoveryCard(ctx context.Context, client *attack.HTTPClient, base string,
 	extraHeaders map[string]string) (a2aDiscoveryCard, bool) {
 	cardURL := endpoint.AppendPath(base, cardPathPrimary)
@@ -185,9 +258,16 @@ func grpcDiscoveryCard(ctx context.Context, client *attack.HTTPClient, base stri
 	return a2aDiscoveryCard{}, false
 }
 
-func grpcCardRoutes(card a2aDiscoveryCard, target attack.A2AGRPCTarget, owner, reader string) (string, string, bool) {
+type grpcCardRoute struct {
+	owner, reader  string
+	scoped, single bool
+	ownerIndex     int
+}
+
+func grpcCardRoutes(card a2aDiscoveryCard, target attack.A2AGRPCTarget, owner, reader string) ([]grpcCardRoute, bool) {
 	routes := make(map[string]bool)
 	unscoped := false
+	invalid := false
 	for _, iface := range card.SupportedInterfaces {
 		if !strings.EqualFold(iface.ProtocolBinding, "GRPC") || iface.ProtocolVersion != "1.0" {
 			continue
@@ -202,17 +282,32 @@ func grpcCardRoutes(card a2aDiscoveryCard, target attack.A2AGRPCTarget, owner, r
 			continue
 		}
 		if *iface.Tenant == "" {
-			return "", "", false
+			invalid = true
+			continue
 		}
 		routes[*iface.Tenant] = true
 	}
+	var selections []grpcCardRoute
 	if unscoped {
-		if len(routes) != 0 {
-			return "", "", false
-		}
-		return "", "", true
+		selections = append(selections, grpcCardRoute{})
 	}
-	return owner, reader, routes[owner] && routes[reader]
+	if routes[owner] && routes[reader] {
+		selections = append(selections, grpcCardRoute{owner: owner, reader: reader, scoped: true})
+	} else {
+		if routes[owner] {
+			selections = append(selections, grpcCardRoute{owner: owner, reader: owner, scoped: true, single: true})
+		}
+		if routes[reader] {
+			selections = append(selections, grpcCardRoute{owner: reader, reader: reader, scoped: true, single: true, ownerIndex: 1})
+		}
+	}
+	for tenant := range routes {
+		if tenant != owner && tenant != reader {
+			invalid = true
+			break
+		}
+	}
+	return selections, invalid || len(routes) > 0 && (!routes[owner] || !routes[reader])
 }
 
 func grpcCardAddress(raw string) (string, string) {

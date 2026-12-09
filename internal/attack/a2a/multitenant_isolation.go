@@ -61,9 +61,13 @@ func (e *MultiTenantIsolationExecutor) ExecuteChained(ctx context.Context, targe
 	var findings []attack.Finding
 	var incomplete error
 	if jsonRPC {
-		rpcFindings, rpcErr := e.probeJSONRPC(ctx, endpoint, vars, bb, a, b, clientA, clientB, unauthClient)
-		findings = append(findings, rpcFindings...)
-		incomplete = errors.Join(incomplete, rpcErr)
+		routes, routeErr := tenantJSONRPCRoutes(ctx, clientA, vars.BaseURL, endpoint, a.Tenant, b.Tenant)
+		incomplete = errors.Join(incomplete, routeErr)
+		for _, route := range routes {
+			rpcFindings, rpcErr := e.probeJSONRPC(ctx, route, vars, bb, a, b, clientA, clientB, unauthClient)
+			findings = append(findings, rpcFindings...)
+			incomplete = errors.Join(incomplete, rpcErr)
+		}
 	} else {
 		incomplete = advertisedJSONRPCUnavailable(ctx, unauthClient, vars.BaseURL)
 	}
@@ -79,11 +83,112 @@ func (e *MultiTenantIsolationExecutor) ExecuteChained(ctx context.Context, targe
 	return findings, incomplete
 }
 
-func (e *MultiTenantIsolationExecutor) probeJSONRPC(ctx context.Context, endpoint string, vars attack.Vars,
+type tenantJSONRPCRoute struct {
+	endpoint                  string
+	ownerTenant, readerTenant *string
+	ownerIndex                int
+	single                    bool
+	mode                      string
+	mixed                     bool
+}
+
+func tenantJSONRPCRoutes(ctx context.Context, client *attack.HTTPClient, baseURL, fallback, owner, reader string) ([]tenantJSONRPCRoute, error) {
+	card, found := fetchDiscoveryCard(ctx, client, baseURL)
+	if !found || len(jsonRPCInterfaces(card)) == 0 {
+		return []tenantJSONRPCRoute{{endpoint: fallback, mode: "unscoped"}}, nil
+	}
+	type routeGroup struct {
+		url string
+		v1  advertisedTenantSet
+		v03 bool
+	}
+	var groups []routeGroup
+	byURL := map[string]int{}
+	truncated := false
+	for _, iface := range jsonRPCInterfaces(card) {
+		url := pinToTargetOrigin(iface.URL, baseURL)
+		index, ok := byURL[url]
+		if !ok {
+			if len(groups) == maxCardJSONRPCProbes {
+				truncated = true
+				continue
+			}
+			index = len(groups)
+			byURL[url] = index
+			groups = append(groups, routeGroup{url: url})
+		}
+		switch iface.ProtocolVersion {
+		case "1.0":
+			groups[index].v1.add(iface.Tenant)
+		case "0.3", "0.3.0", "":
+			groups[index].v03 = true
+		}
+	}
+	var routes []tenantJSONRPCRoute
+	var incomplete error
+	if truncated {
+		incomplete = fmt.Errorf("%w: JSON-RPC checks reached the limit of %d advertised URLs",
+			attack.ErrInconclusive, maxCardJSONRPCProbes)
+	}
+	for _, group := range groups {
+		if group.v1.invalid {
+			incomplete = errors.Join(incomplete, fmt.Errorf("%w: JSON-RPC interface at %s advertises an empty tenant route",
+				attack.ErrInconclusive, attack.RedactURL(group.url)))
+		}
+		if group.v1.unscoped || group.v03 && len(group.v1.tenants) == 0 {
+			routes = append(routes, tenantJSONRPCRoute{endpoint: group.url, mode: "unscoped"})
+		}
+		if group.v1.scopedFor(owner, reader) {
+			ownerRoute, readerRoute := owner, reader
+			routes = append(routes, tenantJSONRPCRoute{endpoint: group.url,
+				ownerTenant: &ownerRoute, readerTenant: &readerRoute,
+				mode: "scoped", mixed: group.v1.unscoped})
+		} else {
+			for index, tenant := range []string{owner, reader} {
+				if group.v1.tenants[tenant] {
+					route := tenant
+					routes = append(routes, tenantJSONRPCRoute{endpoint: group.url,
+						ownerTenant: &route, readerTenant: &route, ownerIndex: index,
+						single: true, mode: "single-scoped"})
+				}
+			}
+		}
+		if len(group.v1.tenants) > 0 && !group.v1.scopedFor(owner, reader) {
+			incomplete = errors.Join(incomplete, fmt.Errorf("%w: JSON-RPC interface at %s does not advertise routes for both configured tenants",
+				attack.ErrInconclusive, attack.RedactURL(group.url)))
+		}
+		for tenant := range group.v1.tenants {
+			if tenant != owner && tenant != reader {
+				incomplete = errors.Join(incomplete, fmt.Errorf("%w: JSON-RPC interface at %s has an unmatched tenant route",
+					attack.ErrInconclusive, attack.RedactURL(group.url)))
+				break
+			}
+		}
+		if !group.v1.unscoped && !group.v1.tenants[owner] && !group.v1.tenants[reader] && !group.v03 {
+			incomplete = errors.Join(incomplete, fmt.Errorf("%w: JSON-RPC interface at %s has no route for either configured tenant",
+				attack.ErrInconclusive, attack.RedactURL(group.url)))
+		}
+	}
+	if len(routes) == 0 {
+		incomplete = errors.Join(incomplete, fmt.Errorf("%w: no advertised JSON-RPC route matches the configured tenants",
+			attack.ErrInconclusive))
+	}
+	return routes, incomplete
+}
+
+func (e *MultiTenantIsolationExecutor) probeJSONRPC(ctx context.Context, route tenantJSONRPCRoute, vars attack.Vars,
 	bb *attack.Blackboard, a, b attack.Principal, clientA, clientB, unauthClient *attack.HTTPClient) ([]attack.Finding, error) {
-	ctxA, ctxB, err := tenantJSONRPCContexts(ctx, clientA, vars.BaseURL, endpoint, a.Tenant, b.Tenant)
-	if err != nil {
-		return nil, err
+	endpoint := route.endpoint
+	ctxA := withJSONRPCInterface(ctx, endpoint, route.ownerTenant)
+	ctxB := withJSONRPCInterface(ctx, endpoint, route.readerTenant)
+	if route.single {
+		owner, reader := a, b
+		ownerClient, readerClient := clientA, clientB
+		if route.ownerIndex == 1 {
+			owner, reader = b, a
+			ownerClient, readerClient = clientB, clientA
+		}
+		return e.probeJSONRPCSingle(ctxA, ctxB, route, vars, owner, reader, ownerClient, readerClient, unauthClient)
 	}
 	// Each principal creates a task with unique content.
 	taskA, contextA, okA, obsA := e.createTask(ctxA, clientA, endpoint, a, vars.RandID)
@@ -113,9 +218,42 @@ func (e *MultiTenantIsolationExecutor) probeJSONRPC(ctx context.Context, endpoin
 		}
 		return e.readTask(requestCtx, c, endpoint, headers, taskID, marker, vars.RandID, phase)
 	}
-	findings, readErr := e.compareTaskReads(endpoint, "jsonrpc", taskA, taskB, markerA, markerB, a, b,
+	binding := "jsonrpc"
+	if route.mixed && route.mode == "scoped" {
+		binding += ":scoped"
+	}
+	findings, readErr := e.compareTaskReads(endpoint, binding, taskA, taskB, markerA, markerB, a, b,
 		clientA, clientB, unauthClient, dualVersion, read)
 	return findings, errors.Join(setupErr, readErr)
+}
+
+func (e *MultiTenantIsolationExecutor) probeJSONRPCSingle(ownerCtx, readerCtx context.Context,
+	route tenantJSONRPCRoute, vars attack.Vars, owner, reader attack.Principal,
+	ownerClient, readerClient, unauthClient *attack.HTTPClient) ([]attack.Finding, error) {
+	taskID, _, accepted, setup := e.createTaskOnRoute(ownerCtx, ownerClient, route.endpoint, owner, vars.RandID, false)
+	if !accepted {
+		return nil, setup.err()
+	}
+	marker := "batesian mt probe " + owner.Name + " " + vars.RandID
+	read := func(ctx context.Context, client *attack.HTTPClient, headers map[string]string, phase string) tenantRead {
+		return e.readTaskOnRoute(ctx, client, route.endpoint, headers, taskID, marker, vars.RandID, phase, false)
+	}
+	ownerRead := read(ownerCtx, ownerClient, owner.Headers, "owner")
+	anonRead := read(ownerCtx, unauthClient, nil, "anonymous")
+	readerRead := read(readerCtx, readerClient, reader.Headers, "reader")
+	if ownerRead.location == "" || anonRead.location != "" || anonRead.unknown || !anonRead.denied {
+		return nil, fmt.Errorf("%w: single-route JSON-RPC task lacked an owner read or anonymous denial",
+			attack.ErrInconclusive)
+	}
+	if readerRead.location != "" {
+		finding := e.singleRouteFinding(route.endpoint, "jsonrpc:single-scoped", reader, owner, readerRead)
+		return []attack.Finding{finding}, setup.partialErr()
+	}
+	if readerRead.unknown || !readerRead.denied {
+		return nil, fmt.Errorf("%w: cross-tenant JSON-RPC read on a single scoped route was not judged",
+			attack.ErrInconclusive)
+	}
+	return nil, setup.partialErr()
 }
 
 func tenantJSONRPCContexts(ctx context.Context, client *attack.HTTPClient, baseURL, endpoint, owner, reader string) (context.Context, context.Context, error) {
@@ -192,6 +330,11 @@ func (e *MultiTenantIsolationExecutor) compareTaskReads(endpoint, binding, taskA
 // createTask tries v1 and v0.3 and keeps setup diagnostics from both.
 func (e *MultiTenantIsolationExecutor) createTask(ctx context.Context, c *attack.HTTPClient, endpoint string,
 	p attack.Principal, randID string) (taskID, contextID string, accepted bool, obs setupObservation) {
+	return e.createTaskOnRoute(ctx, c, endpoint, p, randID, true)
+}
+
+func (e *MultiTenantIsolationExecutor) createTaskOnRoute(ctx context.Context, c *attack.HTTPClient, endpoint string,
+	p attack.Principal, randID string, allowLegacy bool) (taskID, contextID string, accepted bool, obs setupObservation) {
 	v1Headers := a2aVersionHeaders(p.Headers, "1.0")
 	requestID := "batesian-mt-create-" + p.Name + "-" + randID
 	resp, err := c.POST(ctx, endpoint, v1Headers, map[string]interface{}{
@@ -210,6 +353,9 @@ func (e *MultiTenantIsolationExecutor) createTask(ctx context.Context, c *attack
 	if err != nil || !taskSetupReplyAccepted(resp, requestID) {
 		obs.observe(correlatedTaskSetup("creating a probe task as principal "+p.Name, endpoint,
 			principalCredentialPresent(c, endpoint, p.Headers), resp, requestID))
+		if !allowLegacy {
+			return "", "", false, obs
+		}
 		slashHeaders := a2aVersionHeaders(p.Headers, "")
 		requestID += "-v03"
 		resp, err = c.POST(ctx, endpoint, slashHeaders, map[string]interface{}{
@@ -281,12 +427,20 @@ func advertisesDualJSONRPCVersions(ctx context.Context, client *attack.HTTPClien
 
 // readTask keeps the outcome of each protocol version on the same task.
 func (e *MultiTenantIsolationExecutor) readTask(ctx context.Context, c *attack.HTTPClient, endpoint string, extraHeaders map[string]string, taskID, marker, randID, phase string) tenantRead {
+	return e.readTaskOnRoute(ctx, c, endpoint, extraHeaders, taskID, marker, randID, phase, true)
+}
+
+func (e *MultiTenantIsolationExecutor) readTaskOnRoute(ctx context.Context, c *attack.HTTPClient, endpoint string,
+	extraHeaders map[string]string, taskID, marker, randID, phase string, allowLegacy bool) tenantRead {
 	shapes := []struct {
 		method  string
 		headers map[string]string
 	}{
 		{"GetTask", a2aVersionHeaders(extraHeaders, "1.0")},
 		{"tasks/get", a2aVersionHeaders(extraHeaders, "")},
+	}
+	if !allowLegacy {
+		shapes = shapes[:1]
 	}
 	var result tenantRead
 	for index, shape := range shapes {
@@ -376,6 +530,20 @@ func (e *MultiTenantIsolationExecutor) finding(endpoint, binding string, reader,
 			{Hop: 3, Principal: reader.Name, Action: read.method + " on owner task (cross-tenant)", Outcome: "GRANTED - read owner's probe content"},
 		},
 	}
+}
+
+func (e *MultiTenantIsolationExecutor) singleRouteFinding(endpoint, binding string,
+	reader, owner attack.Principal, read tenantRead) attack.Finding {
+	finding := e.finding(endpoint, binding, reader, owner, read)
+	finding.Severity = "medium"
+	finding.Confidence = attack.RiskIndicator
+	finding.Title = "A2A task content returned to another principal on a single scoped route"
+	finding.Description = fmt.Sprintf("Principal %q received principal %q's probe text through %s on an interface advertised for tenant %q. No separate route was advertised to validate the reader's tenant assignment.",
+		reader.Name, owner.Name, read.method, owner.Tenant)
+	finding.Evidence += "\nreader own-route control: unavailable"
+	finding.Chain[1].Action = "send request with a distinct configured credential"
+	finding.Chain[1].Outcome = "reader tenant assignment unverified"
+	return finding
 }
 
 // principalClient builds an HTTP client that authenticates as the given
