@@ -404,6 +404,53 @@ mcp_subscription_probe:
 	}
 }
 
+func TestLoad_MCPEventsPollProbe(t *testing.T) {
+	const valid = `target: https://mcp.example.com
+principals:
+  - name: owner
+    token: owner-token
+  - name: caller
+    token: caller-token
+mcp_events_poll_probe:
+  owner: owner
+  caller: caller
+  event_name: private.item.changed
+  event_arguments:
+    scope: private
+  trigger_tool: seed_event
+  trigger_arguments:
+    value: private-test-marker-12345
+  private_marker: private-test-marker-12345
+`
+	path := filepath.Join(t.TempDir(), "batesian.yaml")
+	for _, tc := range []struct {
+		name  string
+		body  string
+		valid bool
+	}{
+		{"valid", valid, true},
+		{"missing target", strings.Replace(valid, "target: https://mcp.example.com\n", "", 1), false},
+		{"unknown caller", strings.Replace(valid, "  caller: caller\n", "  caller: unknown\n", 1), false},
+		{"missing event", strings.Replace(valid, "  event_name: private.item.changed\n", "", 1), false},
+		{"missing arguments", strings.Replace(valid, "  event_arguments:\n    scope: private\n", "", 1), false},
+		{"unmarked trigger", strings.Replace(valid, "    value: private-test-marker-12345", "    value: other-value", 1), false},
+		{"short marker", strings.ReplaceAll(valid, "private-test-marker-12345", "short"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(path)
+			if tc.valid && (err != nil || cfg.MCPEventsPollProbe == nil) {
+				t.Fatalf("probe=%+v err=%v", cfg.MCPEventsPollProbe, err)
+			}
+			if !tc.valid && (err == nil || !strings.Contains(err.Error(), "mcp_events_poll_probe")) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestLoad_MCPFilesystemSuffixProbe(t *testing.T) {
 	const valid = "target: https://mcp.example.com\nmcp_filesystem_suffix_probe:\n  allowed_directory: /srv/disposable\n"
 	configPath := filepath.Join(t.TempDir(), "batesian.yaml")

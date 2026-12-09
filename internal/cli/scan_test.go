@@ -409,6 +409,56 @@ mcp_subscription_probe:
 	}
 }
 
+func TestScanEventsPollProbeDryRunDoesNotCallTool(t *testing.T) {
+	previousContext := scanCmd.Context()
+	scanCmd.SetContext(context.Background())
+	t.Cleanup(func() { scanCmd.SetContext(previousContext) })
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer target.Close()
+	path := filepath.Join(t.TempDir(), "batesian.yaml")
+	content := fmt.Sprintf(`target: %s
+principals:
+  - name: owner
+    token: owner-token
+  - name: caller
+    token: caller-token
+mcp_events_poll_probe:
+  owner: owner
+  caller: caller
+  event_name: private.item.changed
+  event_arguments:
+    scope: private
+  trigger_tool: seed_event
+  trigger_arguments:
+    value: private-test-marker-12345
+  private_marker: private-test-marker-12345
+`, target.URL)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if scanCmd.Flags().Lookup("target") == nil {
+		scanCmd.Flags().AddFlagSet(rootCmd.PersistentFlags())
+	}
+	setScanFlag(t, "config", path)
+	setScanFlag(t, "target", target.URL)
+	setScanFlag(t, "protocol", "mcp")
+	setScanFlag(t, "dry-run", "true")
+	setScanSliceFlag(t, "rule-ids", []string{"mcp-events-poll-scope-001"})
+	output, err := captureCLIOutput(t, func() error { return runScan(scanCmd, nil) })
+	if err != nil || requests.Load() != 0 {
+		t.Fatalf("dry run: err=%v requests=%d", err, requests.Load())
+	}
+	for _, secret := range []string{"private-test-marker-12345", "owner-token", "caller-token"} {
+		if strings.Contains(output, secret) {
+			t.Fatalf("dry run output contains %q", secret)
+		}
+	}
+}
+
 func TestScanFilesystemSuffixProbeRejectsDifferentTarget(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "batesian.yaml")
 	content := "target: https://mcp.example.com\nmcp_filesystem_suffix_probe:\n  allowed_directory: /srv/disposable\n"
