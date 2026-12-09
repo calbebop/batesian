@@ -74,6 +74,9 @@ type Config struct {
 	// MCPSubscriptionProbe permits one explicit update of a disposable resource.
 	MCPSubscriptionProbe *MCPSubscriptionProbeConfig `yaml:"mcp_subscription_probe"`
 
+	// MCPEventsPollProbe permits one event-producing call on a disposable fixture.
+	MCPEventsPollProbe *MCPEventsPollProbeConfig `yaml:"mcp_events_poll_probe"`
+
 	// MCPFilesystemSuffixProbe tests a disposable filesystem boundary.
 	MCPFilesystemSuffixProbe *MCPFilesystemSuffixProbeConfig `yaml:"mcp_filesystem_suffix_probe"`
 
@@ -156,6 +159,36 @@ type MCPSubscriptionProbeConfig struct {
 	ResourceURI      string                 `yaml:"resource_uri"`
 	TriggerTool      string                 `yaml:"trigger_tool"`
 	TriggerArguments map[string]interface{} `yaml:"trigger_arguments"`
+}
+
+type MCPEventsPollProbeConfig struct {
+	Owner            string                 `yaml:"owner"`
+	Caller           string                 `yaml:"caller"`
+	EventName        string                 `yaml:"event_name"`
+	EventArguments   map[string]interface{} `yaml:"event_arguments"`
+	TriggerTool      string                 `yaml:"trigger_tool"`
+	TriggerArguments map[string]interface{} `yaml:"trigger_arguments"`
+	PrivateMarker    string                 `yaml:"private_marker"`
+}
+
+func containsExactString(value interface{}, marker string) bool {
+	switch v := value.(type) {
+	case string:
+		return v == marker
+	case map[string]interface{}:
+		for _, item := range v {
+			if containsExactString(item, marker) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if containsExactString(item, marker) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MCPFilesystemSuffixProbeConfig names an allowed directory on the target.
@@ -331,6 +364,26 @@ func (c *Config) validate(path string) error {
 		args, err := json.Marshal(probe.TriggerArguments)
 		if err != nil || len(args) > 16<<10 {
 			return fmt.Errorf("config %s: mcp_subscription_probe trigger_arguments must be JSON-compatible and at most 16 KiB", path)
+		}
+	}
+	if probe := c.MCPEventsPollProbe; probe != nil {
+		if strings.TrimSpace(c.Target) == "" || probe.Owner == probe.Caller ||
+			!seen[probe.Owner] || !seen[probe.Caller] {
+			return fmt.Errorf("config %s: mcp_events_poll_probe requires a target and distinct configured principals", path)
+		}
+		if probe.EventName == "" || strings.TrimSpace(probe.EventName) != probe.EventName ||
+			probe.TriggerTool == "" || strings.TrimSpace(probe.TriggerTool) != probe.TriggerTool ||
+			probe.EventArguments == nil || probe.TriggerArguments == nil ||
+			len(probe.PrivateMarker) < 16 || len(probe.PrivateMarker) > 128 ||
+			strings.TrimSpace(probe.PrivateMarker) != probe.PrivateMarker {
+			return fmt.Errorf("config %s: mcp_events_poll_probe requires an event, trigger, arguments, and 16-128 character private_marker", path)
+		}
+		eventArgs, eventErr := json.Marshal(probe.EventArguments)
+		triggerArgs, triggerErr := json.Marshal(probe.TriggerArguments)
+		if eventErr != nil || triggerErr != nil || len(eventArgs) > 16<<10 || len(triggerArgs) > 16<<10 ||
+			containsExactString(probe.EventArguments, probe.PrivateMarker) ||
+			!containsExactString(probe.TriggerArguments, probe.PrivateMarker) {
+			return fmt.Errorf("config %s: mcp_events_poll_probe arguments must be JSON-compatible and the trigger must contain the exact marker", path)
 		}
 	}
 	if probe := c.MCPFilesystemSuffixProbe; probe != nil {
@@ -544,6 +597,18 @@ func Example() string {
 #   trigger_tool: update_test_resource
 #   trigger_arguments:
 #     value: changed-by-batesian
+
+# Opt-in Events poll check. Use a disposable event and a unique marker in the
+# trigger arguments. The owner calls trigger_tool once; no cleanup is performed.
+# mcp_events_poll_probe:
+#   owner: tenant-a
+#   caller: tenant-b
+#   event_name: private.item.changed
+#   event_arguments: {}
+#   trigger_tool: update_test_item
+#   trigger_arguments:
+#     value: batesian-private-0001
+#   private_marker: batesian-private-0001
 
 # Opt-in filesystem boundary probe. Use a disposable POSIX directory and
 # approve get_file_info with mcp_invoke_tools above. No file contents are read.

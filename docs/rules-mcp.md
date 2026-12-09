@@ -1,6 +1,6 @@
 # MCP Attack Rules
 
-Batesian ships **42 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+Batesian ships **43 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to MCP-specific semantics
 (OAuth 2.1 authorization, DCR, audience binding, discovery-chain metadata-fetch
@@ -183,6 +183,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-cache-scope-001` | [Public Cache Scope Across Principals](#mcp-cache-scope-001) | Medium | indicator | CWE-524 |
 | `mcp-extension-consistency-001` | [Extension Consistency](#mcp-extension-consistency-001) | Medium / Low | indicator | - |
 | `mcp-subscription-scope-001` | [Cross-Principal Resource Update](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
+| `mcp-events-poll-scope-001` | [Cross-Principal Event Poll](#mcp-events-poll-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-mrtr-state-001` | [Cross-Principal Request State Replay](#mcp-mrtr-state-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-response-crossover-001` | [Cross-Client Response Crossover](#mcp-response-crossover-001) | High | confirmed | CWE-362 |
 | `mcp-init-downgrade-001` | [Protocol Version Downgrade Auth Bypass](#mcp-init-downgrade-001) | Critical | confirmed | CWE-757 |
@@ -696,6 +697,26 @@ tested** without a positive caller authentication control; missing or
 uncorrelated events are also **not tested** after a bounded wait. Delivered
 updates remain **indicators** because a deployment may grant
 subscription access separately from resource reads.
+
+---
+
+### mcp-events-poll-scope-001
+
+**Cross-Principal Event Poll** | Severity: Medium | indicator | CWE-863
+
+Set `mcp_events_poll_probe` with a target, two named principals, an event name,
+event arguments, an exact trigger tool and arguments, and a unique private marker.
+Use an operator-owned disposable event. Batesian calls the trigger once as the
+owner and does not undo it. The configured target cannot be overridden.
+
+The rule requires both principals to discover Events and list the event with
+poll delivery. It establishes separate replay cursors before the trigger, then
+requires the owner's poll to return an occurrence containing the exact marker.
+It reports an **indicator** only if the caller's poll returns the same event name
+and marker. Polls with empty results, missing cursors, truncated history, or
+invalid responses are **not tested**. Event data, marker, cursors, and trigger
+arguments are omitted from findings. Confirm that the marker should be private
+to the owner before treating a finding as an authorization flaw.
 
 ---
 

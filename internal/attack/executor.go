@@ -74,6 +74,8 @@ type Options struct {
 	// MCPSubscriptionProbe permits one configured update of a disposable resource.
 	MCPSubscriptionProbe *MCPSubscriptionProbe
 
+	MCPEventsPollProbe *MCPEventsPollProbe
+
 	// MCPFilesystemSuffixProbe scopes the opt-in filesystem boundary check.
 	MCPFilesystemSuffixProbe *MCPFilesystemSuffixProbe
 
@@ -141,6 +143,16 @@ type MCPSubscriptionProbe struct {
 	ResourceURI      string
 	TriggerTool      string
 	TriggerArguments map[string]interface{}
+}
+
+type MCPEventsPollProbe struct {
+	Owner            string
+	Caller           string
+	EventName        string
+	EventArguments   map[string]interface{}
+	TriggerTool      string
+	TriggerArguments map[string]interface{}
+	PrivateMarker    string
 }
 
 // MCPFilesystemSuffixProbe names the operator's disposable allowed directory.
