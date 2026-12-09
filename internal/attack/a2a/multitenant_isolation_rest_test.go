@@ -212,7 +212,7 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 					}
 					who := tenantOf(r)
 					if json.NewDecoder(r.Body).Decode(&body) != nil || who == "" || len(body.Message.Parts) == 0 ||
-						body.Tenant != who && !(body.Tenant == "" && strings.HasPrefix(tc.name, "mixed ")) {
+						body.Tenant != who && (body.Tenant != "" || !strings.HasPrefix(tc.name, "mixed ")) {
 						mu.Lock()
 						badRoute = true
 						mu.Unlock()
@@ -237,7 +237,7 @@ func TestMultiTenantRESTSharedTenantURL(t *testing.T) {
 				who := tenantOf(r)
 				queryTenant := r.URL.Query().Get("tenant")
 				if queryTenant != strings.TrimPrefix(id, "task-") &&
-					!(queryTenant == "" && strings.HasPrefix(tc.name, "mixed ")) {
+					(queryTenant != "" || !strings.HasPrefix(tc.name, "mixed ")) {
 					mu.Lock()
 					badRoute = true
 					mu.Unlock()

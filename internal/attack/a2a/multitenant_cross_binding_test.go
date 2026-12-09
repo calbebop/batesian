@@ -17,12 +17,11 @@ import (
 func crossBindingServer(mode string) *httptest.Server {
 	type task struct{ owner, source, marker string }
 	behavior := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(mode, "query-routes-"), "scoped-"), "routed-")
-	if mode == "routed-mixed-rest-leak" {
+	switch mode {
+	case "routed-mixed-rest-leak", "routed-three-binding-rest-leak":
 		behavior = "rest-leak"
-	} else if mode == "routed-mixed-rpc-leak" {
+	case "routed-mixed-rpc-leak":
 		behavior = "rpc-leak"
-	} else if mode == "routed-three-binding-rest-leak" {
-		behavior = "rest-leak"
 	}
 	scoped := strings.HasPrefix(mode, "scoped-")
 	routed := strings.HasPrefix(mode, "routed-")

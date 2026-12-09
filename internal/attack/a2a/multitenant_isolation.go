@@ -117,9 +117,10 @@ func tenantJSONRPCRoutes(ctx context.Context, client *attack.HTTPClient, baseURL
 			byURL[url] = index
 			groups = append(groups, routeGroup{url: url})
 		}
-		if iface.ProtocolVersion == "1.0" {
+		switch iface.ProtocolVersion {
+		case "1.0":
 			groups[index].v1.add(iface.Tenant)
-		} else if iface.ProtocolVersion == "0.3" || iface.ProtocolVersion == "0.3.0" || iface.ProtocolVersion == "" {
+		case "0.3", "0.3.0", "":
 			groups[index].v03 = true
 		}
 	}

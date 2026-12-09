@@ -85,7 +85,7 @@ func (e *MultiTenantIsolationExecutor) probeREST(ctx context.Context, target, ra
 			}
 			for _, route := range restPushRoutes {
 				if iface.version != "" && route.version != iface.version &&
-					!(route.version == "0.3.0" && iface.version == "0.3") {
+					(route.version != "0.3.0" || iface.version != "0.3") {
 					continue
 				}
 				var routeFindings []attack.Finding

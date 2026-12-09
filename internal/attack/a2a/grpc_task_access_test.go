@@ -344,10 +344,10 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		t.Fatal(err)
 	}
 	behavior := strings.TrimPrefix(strings.TrimPrefix(mode, "scoped-"), "routed-")
-	if mode == "routed-mixed-vulnerable" || mode == "routed-missing-vulnerable" ||
-		mode == "routed-three-binding-vulnerable" {
+	switch mode {
+	case "routed-mixed-vulnerable", "routed-missing-vulnerable", "routed-three-binding-vulnerable":
 		behavior = "vulnerable"
-	} else if mode == "routed-missing-public" {
+	case "routed-missing-public":
 		behavior = "public"
 	}
 	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), updates: make(map[a2a.TaskID]*grpcFixtureUpdate), mode: behavior,

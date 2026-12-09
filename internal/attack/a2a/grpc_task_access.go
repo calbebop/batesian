@@ -307,7 +307,7 @@ func grpcCardRoutes(card a2aDiscoveryCard, target attack.A2AGRPCTarget, owner, r
 			break
 		}
 	}
-	return selections, invalid || len(routes) > 0 && !(routes[owner] && routes[reader])
+	return selections, invalid || len(routes) > 0 && (!routes[owner] || !routes[reader])
 }
 
 func grpcCardAddress(raw string) (string, string) {
