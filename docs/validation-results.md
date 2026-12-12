@@ -16,10 +16,15 @@ The fixture and third-party validation are now automated in CI.
 `.github/workflows/validation.yml` runs on PRs, nightly, and on dispatch. It exercises the
 A2A false-positive gate against the auth-enforcing secured-agent fixture; the MCP
 property fixtures (probe-honesty, log opt-in, body size, session-as-credential);
-a third-party FastMCP server for MCP false-positive and true-positive coverage;
+a third-party FastMCP server for MCP false-positive and secure-Origin coverage;
 the Go SDK JSON key parser matrix; and the OAuth DCR cleanup-and-report-leftovers
 gate. The per-rule outcomes below are the manual runs that established those
 gates.
+
+FastMCP 4.2.9 [fixed loopback Host and Origin validation](https://github.com/PrefectHQ/fastmcp/security/advisories/GHSA-8wrm-97hg-3347).
+The CI gate now requires an authenticated scan with no Origin finding and a
+direct HTTP 403 for a foreign Origin. Vulnerable Origin handling remains covered
+by the rule's in-process tests.
 
 ## Go SDK JSON key parsing (2026-11-15)
 

@@ -84,11 +84,29 @@ def scan(*extra):
     return {f["rule_id"] for f in doc.get("findings", [])}, doc
 
 
+def foreign_origin_status():
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                       "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                  "clientInfo": {"name": "ci", "version": "1"}}}).encode()
+    request = urllib.request.Request(EP, data=body, headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": f"Bearer {TOKEN}",
+        "Origin": "https://dns-rebind.batesian.invalid",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
 def main():
     proc, log = start()
     try:
         unauth, unauth_doc = scan()
         cred, cred_doc = scan("--token", TOKEN)
+        origin_status = foreign_origin_status()
     finally:
         stop(proc, log)
 
@@ -101,11 +119,12 @@ def main():
           f"findings={sorted(unauth)}; errors={unauth_doc['errors']}")
     ok &= fp_ok
 
-    # This tracks FastMCP's current Origin-protection default.
+    # Require both an exercised clean rule and a direct Origin refusal.
     dns_rule = "mcp-dns-rebind-origin-001"
-    cred_ok = dns_rule in cred and rule_statuses(cred_doc, {dns_rule})[dns_rule] == "findings"
-    print(f"[{'PASS' if cred_ok else 'FAIL'}] FastMCP authenticated (dns-rebind true positive): "
-          f"mcp-dns-rebind-origin-001 {'present' if cred_ok else 'ABSENT'}; fired {sorted(cred)}")
+    dns_status = rule_statuses(cred_doc, {dns_rule})[dns_rule]
+    cred_ok = dns_rule not in cred and dns_status == "no_findings" and origin_status == 403
+    print(f"[{'PASS' if cred_ok else 'FAIL'}] FastMCP authenticated Origin guard: "
+          f"rule={dns_status}; foreign Origin HTTP {origin_status}; fired {sorted(cred)}")
     ok &= cred_ok
 
     clean_rule = "mcp-tool-poisoning-001"
