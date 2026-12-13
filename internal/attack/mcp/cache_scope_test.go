@@ -96,12 +96,41 @@ func (f *cacheScopeFixture) serve(w http.ResponseWriter, r *http.Request) {
 			scope := "public"
 			result := map[string]interface{}{"resultType": "complete", "ttlMs": 60000}
 			if cursor == "" {
-				result["nextCursor"] = "next"
+				switch f.mode {
+				case "tools-paged-different-cursors", "tools-paged-different-cursors-scope", "tools-paged-one-denied":
+					result["nextCursor"] = "next-" + principal
+				case "tools-paged-one-continues":
+					if principal == "tok-a" {
+						result["nextCursor"] = "next-a"
+					}
+				case "tools-paged-cap":
+					result["nextCursor"] = "page-2"
+				default:
+					result["nextCursor"] = "next"
+				}
 				if f.mode == "tools-paged-public" {
 					scope = "private"
 				}
+				if f.mode == "tools-paged-one-continues" || f.mode == "tools-paged-one-denied" ||
+					f.mode == "tools-paged-cap" {
+					scope = "private"
+				}
 			} else {
+				if f.mode == "tools-paged-one-denied" && principal == "tok-b" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 				name = "private-" + principal
+				if f.mode == "tools-paged-cap" {
+					page, _ := strconv.Atoi(strings.TrimPrefix(cursor, "page-"))
+					result["nextCursor"] = "page-" + strconv.Itoa(page+1)
+					scope = "private"
+				} else if f.mode == "tools-paged-different-cursors-scope" && principal == "tok-a" {
+					scope = "private"
+				} else if f.mode == "tools-paged-one-continues" ||
+					f.mode == "tools-paged-one-denied" && principal == "tok-a" {
+					scope = "public"
+				}
 				if f.mode == "tools-paged-private" {
 					scope = "private"
 				} else if f.mode == "tools-paged-one-scope" && principal == "tok-a" {
@@ -425,7 +454,7 @@ func TestCacheScope_PaginatedSharedResource(t *testing.T) {
 		lists int
 	}{
 		{"resource-paged", 1, 5},
-		{"resource-paged-different-cursors", 2, 3},
+		{"resource-paged-different-cursors", 2, 5},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			findings, fixture, err := runCacheScopeFixture(t, tc.mode)
@@ -511,6 +540,51 @@ func TestCacheScope_UnstablePageScope(t *testing.T) {
 	}
 }
 
+func TestCacheScope_IndependentListWalks(t *testing.T) {
+	for _, tc := range []struct {
+		mode           string
+		findings       int
+		scopeChanges   int
+		incomplete     bool
+		aCalls, bCalls int
+	}{
+		{"tools-paged-different-cursors", 1, 0, false, 4, 4},
+		{"tools-paged-different-cursors-scope", 2, 1, false, 4, 4},
+		{"tools-paged-one-continues", 1, 1, false, 4, 2},
+		{"tools-paged-one-denied", 1, 1, true, 4, 3},
+		{"tools-paged-cap", 0, 0, true, 6, 6},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			findings, fixture, err := runCacheScopeFixture(t, tc.mode)
+			if len(findings) != tc.findings || errors.Is(err, attack.ErrInconclusive) != tc.incomplete {
+				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			scopeChanges := 0
+			for _, finding := range findings {
+				if strings.Contains(finding.Evidence, "next-") || strings.Contains(finding.Evidence, "private-tok") {
+					t.Fatalf("cursor or content leaked in evidence: %+v", finding)
+				}
+				if strings.Contains(finding.Title, "changes cache scope") {
+					scopeChanges++
+					if !strings.Contains(finding.Evidence, "page 2") {
+						t.Fatalf("scope change omitted page number: %+v", finding)
+					}
+				} else if strings.Contains(finding.Evidence, "list page: 2") {
+					t.Fatalf("compared non-equivalent cursor requests: %+v", finding)
+				}
+			}
+			if scopeChanges != tc.scopeChanges {
+				t.Fatalf("scope changes=%d, findings=%+v", scopeChanges, findings)
+			}
+			fixture.mu.Lock()
+			defer fixture.mu.Unlock()
+			if fixture.calls["tok-a:tools/list"] != tc.aCalls || fixture.calls["tok-b:tools/list"] != tc.bCalls {
+				t.Fatalf("unexpected independent walk counts: %v", fixture.calls)
+			}
+		})
+	}
+}
+
 func TestCacheScope_PaginatedProtectedAndIncomplete(t *testing.T) {
 	for _, tc := range []struct {
 		mode       string
@@ -521,7 +595,7 @@ func TestCacheScope_PaginatedProtectedAndIncomplete(t *testing.T) {
 		{"resource-paged-invalid", true, 2},
 		{"resource-paged-loop", true, 5},
 		{"resource-paged-limit", true, 8},
-		{"resource-paged-denied", true, 4},
+		{"resource-paged-denied", true, 5},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			findings, fixture, err := runCacheScopeFixture(t, tc.mode)
@@ -530,8 +604,12 @@ func TestCacheScope_PaginatedProtectedAndIncomplete(t *testing.T) {
 			}
 			fixture.mu.Lock()
 			defer fixture.mu.Unlock()
+			bCalls := tc.listCalls
+			if tc.mode == "resource-paged-denied" {
+				bCalls = 4
+			}
 			if fixture.calls["tok-a:resources/list"] != tc.listCalls ||
-				fixture.calls["tok-b:resources/list"] != tc.listCalls ||
+				fixture.calls["tok-b:resources/list"] != bCalls ||
 				fixture.calls["tok-a:resources/read"] > 10 || fixture.calls["tok-b:resources/read"] > 10 {
 				t.Fatalf("unexpected page or read count: %v", fixture.calls)
 			}
