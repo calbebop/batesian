@@ -44,6 +44,7 @@ type cacheSurface struct {
 	field      string
 	capability string
 	params     map[string]interface{}
+	principal  int // 0: both; 1: first; 2: second
 	ordinal    int
 	total      int
 	page       int
@@ -85,88 +86,123 @@ func (e *CacheScopeExecutor) Execute(ctx context.Context, target string, opts at
 
 	var findings []attack.Finding
 	var incomplete []error
-	seenListCursors := map[string]map[string]bool{}
+	seenListCursors := map[string][2]map[string]bool{}
 	firstListScopes := map[string][2]string{}
 	checks := append([]cacheSurface{{method: "server/discover"}}, cacheListSurfaces...)
+	principals := [2]taskPrincipal{a, b}
+	discovery := [2]cacheSnapshot{firstA, firstB}
 	for i := 0; i < len(checks); i++ {
 		surface := checks[i]
 		requestID := 100 + 4*i
+		label := surface.method
+		if surface.page > 0 {
+			label = fmt.Sprintf("%s page %d", surface.method, surface.page)
+		}
 		if surface.capability != "" && (!cacheSupports(firstA.raw, surface.capability) ||
 			!cacheSupports(firstB.raw, surface.capability)) {
 			continue
 		}
-		a1, b1 := firstA, firstB
-		if surface.method != "server/discover" {
-			var aErr, bErr error
-			a1, aErr = cacheScopeFetch(ctx, client, session, a, requestID, surface)
-			b1, bErr = cacheScopeFetch(ctx, client, session, b, requestID+1, surface)
-			if aErr != nil || bErr != nil {
-				incomplete = append(incomplete, fmt.Errorf("%w: %s did not return comparable results for both principals",
-					attack.ErrInconclusive, surface.method))
+		var first, repeat [2]cacheSnapshot
+		var ready [2]bool
+		var fetched [2]bool
+		for p, principal := range principals {
+			if surface.principal != 0 && surface.principal != p+1 {
 				continue
 			}
+			if surface.method == "server/discover" {
+				first[p], fetched[p] = discovery[p], true
+			} else {
+				var fetchErr error
+				first[p], fetchErr = cacheScopeFetch(ctx, client, session, principal, requestID+p, surface)
+				if fetchErr != nil {
+					incomplete = append(incomplete, fmt.Errorf("%w: %s was unavailable for %s",
+						attack.ErrInconclusive, label, principal.name))
+					continue
+				}
+				fetched[p] = true
+			}
 		}
-		a2, aErr := cacheScopeFetch(ctx, client, session, a, requestID+2, surface)
-		b2, bErr := cacheScopeFetch(ctx, client, session, b, requestID+3, surface)
-		if aErr != nil || bErr != nil {
-			incomplete = append(incomplete, fmt.Errorf("%w: %s could not be repeated for both principals",
-				attack.ErrInconclusive, surface.method))
-			continue
-		}
-		if !bytes.Equal(a1.payload, a2.payload) || !bytes.Equal(b1.payload, b2.payload) ||
-			a1.scope != a2.scope || b1.scope != b2.scope {
-			incomplete = append(incomplete, fmt.Errorf("%w: %s changed within one principal's repeated reads",
-				attack.ErrInconclusive, surface.method))
-			continue
+		for p, principal := range principals {
+			if !fetched[p] {
+				continue
+			}
+			var fetchErr error
+			repeat[p], fetchErr = cacheScopeFetch(ctx, client, session, principal, requestID+2+p, surface)
+			if fetchErr != nil {
+				incomplete = append(incomplete, fmt.Errorf("%w: %s could not be repeated for %s",
+					attack.ErrInconclusive, label, principal.name))
+				continue
+			}
+			if !bytes.Equal(first[p].payload, repeat[p].payload) || first[p].scope != repeat[p].scope {
+				incomplete = append(incomplete, fmt.Errorf("%w: %s changed within %s's repeated reads",
+					attack.ErrInconclusive, label, principal.name))
+				continue
+			}
+			ready[p] = true
 		}
 		if surface.page > 0 {
-			if surface.page == 1 {
-				firstListScopes[surface.method] = [2]string{a1.scope, b1.scope}
-			} else {
-				initial := firstListScopes[surface.method]
-				var changes []string
-				for _, comparison := range []struct {
-					name, first, current string
-				}{{a.name, initial[0], a1.scope}, {b.name, initial[1], b1.scope}} {
-					if validCacheScope(comparison.first) && validCacheScope(comparison.current) &&
-						comparison.first != comparison.current {
-						changes = append(changes, fmt.Sprintf("%s: page 1 %s, page %d %s",
-							comparison.name, comparison.first, surface.page, comparison.current))
+			initial := firstListScopes[surface.method]
+			var changes []string
+			var next [2]string
+			seen := seenListCursors[surface.method]
+			for p, principal := range principals {
+				if !ready[p] {
+					continue
+				}
+				if surface.page == 1 {
+					initial[p] = first[p].scope
+				} else if validCacheScope(initial[p]) && validCacheScope(first[p].scope) &&
+					initial[p] != first[p].scope {
+					changes = append(changes, fmt.Sprintf("%s: page 1 %s, page %d %s",
+						principal.name, initial[p], surface.page, first[p].scope))
+				}
+				if !first[p].valid {
+					incomplete = append(incomplete, fmt.Errorf("%w: %s page %d returned an invalid cursor for %s",
+						attack.ErrInconclusive, surface.method, surface.page, principal.name))
+				} else if first[p].more {
+					if seen[p] == nil {
+						seen[p] = map[string]bool{}
+					}
+					if seen[p][first[p].cursor] {
+						incomplete = append(incomplete, fmt.Errorf("%w: %s repeated a list cursor for %s",
+							attack.ErrInconclusive, surface.method, principal.name))
+					} else if surface.page == maxCacheListPages {
+						incomplete = append(incomplete, fmt.Errorf("%w: %s listing for %s exceeded %d pages",
+							attack.ErrInconclusive, surface.method, principal.name, maxCacheListPages))
+					} else {
+						seen[p][first[p].cursor] = true
+						next[p] = first[p].cursor
 					}
 				}
-				if len(changes) > 0 {
-					findings = append(findings, attack.Finding{
-						RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "medium",
-						Confidence:  attack.RiskIndicator,
-						Title:       fmt.Sprintf("MCP %s changes cache scope between list pages", surface.method),
-						Description: fmt.Sprintf("%s returned stable list pages with different cache scopes in the same pagination flow. MCP requires one cache scope across all pages of a list. A public page may be shared across authorization contexts; this check does not establish that a cache shared it.", surface.method),
-						Evidence:    fmt.Sprintf("method: %s\n%s\nlist content and cursors omitted", surface.method, strings.Join(changes, "\n")),
-						Remediation: e.rule.Remediation, TargetURL: session.Endpoint,
-					})
-				}
 			}
-			if !a1.valid || !b1.valid {
-				incomplete = append(incomplete, fmt.Errorf("%w: %s returned an invalid list cursor",
-					attack.ErrInconclusive, surface.method))
-			} else if a1.more && b1.more && a1.cursor == b1.cursor {
-				if seenListCursors[surface.method] == nil {
-					seenListCursors[surface.method] = map[string]bool{}
-				}
-				if seenListCursors[surface.method][a1.cursor] {
-					incomplete = append(incomplete, fmt.Errorf("%w: %s repeated a list cursor",
-						attack.ErrInconclusive, surface.method))
-				} else if surface.page < maxCacheListPages {
-					seenListCursors[surface.method][a1.cursor] = true
-					checks = append(checks, cacheSurface{
-						method: surface.method, field: surface.field, capability: surface.capability,
-						params: map[string]interface{}{"cursor": a1.cursor}, page: surface.page + 1,
-					})
+			firstListScopes[surface.method] = initial
+			seenListCursors[surface.method] = seen
+			if len(changes) > 0 {
+				findings = append(findings, attack.Finding{
+					RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "medium",
+					Confidence:  attack.RiskIndicator,
+					Title:       fmt.Sprintf("MCP %s changes cache scope between list pages", surface.method),
+					Description: fmt.Sprintf("%s returned stable list pages with different cache scopes in the same pagination flow. MCP requires one cache scope across all pages of a list. A public page may be shared across authorization contexts; this check does not establish that a cache shared it.", surface.method),
+					Evidence:    fmt.Sprintf("method: %s\n%s\nlist content and cursors omitted", surface.method, strings.Join(changes, "\n")),
+					Remediation: e.rule.Remediation, TargetURL: session.Endpoint,
+				})
+			}
+			if next[0] != "" && next[0] == next[1] {
+				checks = append(checks, cacheSurface{method: surface.method, field: surface.field,
+					capability: surface.capability, params: map[string]interface{}{"cursor": next[0]}, page: surface.page + 1})
+			} else {
+				for p, cursor := range next {
+					if cursor != "" {
+						checks = append(checks, cacheSurface{method: surface.method, field: surface.field,
+							capability: surface.capability, params: map[string]interface{}{"cursor": cursor},
+							principal: p + 1, page: surface.page + 1})
+					}
 				}
 			}
 		}
-		if surface.method == "resources/list" && surface.page == 1 {
-			aPages, aPageErr := cacheResourcePages(ctx, client, session, a, a1, 300)
-			bPages, bPageErr := cacheResourcePages(ctx, client, session, b, b1, 310)
+		if surface.method == "resources/list" && surface.page == 1 && ready[0] && ready[1] {
+			aPages, aPageErr := cacheResourcePages(ctx, client, session, a, first[0], 300)
+			bPages, bPageErr := cacheResourcePages(ctx, client, session, b, first[1], 310)
 			if aPageErr != nil {
 				incomplete = append(incomplete, aPageErr)
 			}
@@ -181,9 +217,10 @@ func (e *CacheScopeExecutor) Execute(ctx context.Context, target string, opts at
 				})
 			}
 		}
-		if bytes.Equal(a1.payload, b1.payload) || !cachePublic(a1, a2) || !cachePublic(b1, b2) ||
-			a1.ttlMs <= b1.received.Sub(a1.received).Milliseconds() ||
-			b1.ttlMs <= a2.received.Sub(b1.received).Milliseconds() {
+		if !ready[0] || !ready[1] || bytes.Equal(first[0].payload, first[1].payload) ||
+			!cachePublic(first[0], repeat[0]) || !cachePublic(first[1], repeat[1]) ||
+			first[0].ttlMs <= first[1].received.Sub(first[0].received).Milliseconds() ||
+			first[1].ttlMs <= repeat[0].received.Sub(first[1].received).Milliseconds() {
 			continue
 		}
 		subject := ""
@@ -193,10 +230,10 @@ func (e *CacheScopeExecutor) Execute(ctx context.Context, target string, opts at
 			subject = fmt.Sprintf("\nlist page: %d (cursor omitted)", surface.page)
 		}
 		principalEvidence := fmt.Sprintf("principal %s: %d item(s), public TTL %d ms\nprincipal %s: %d item(s), public TTL %d ms",
-			a.name, a1.count, a1.ttlMs, b.name, b1.count, b1.ttlMs)
+			a.name, first[0].count, first[0].ttlMs, b.name, first[1].count, first[1].ttlMs)
 		if surface.method == "server/discover" {
 			principalEvidence = fmt.Sprintf("principal %s: public TTL %d ms\nprincipal %s: public TTL %d ms",
-				a.name, a1.ttlMs, b.name, b1.ttlMs)
+				a.name, first[0].ttlMs, b.name, first[1].ttlMs)
 		}
 		findings = append(findings, attack.Finding{
 			RuleID:     e.rule.ID,

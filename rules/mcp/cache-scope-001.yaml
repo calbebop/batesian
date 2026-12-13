@@ -8,7 +8,7 @@ info:
     resource reads under two distinct principals. It reports stable results,
     including result metadata, that differ by principal while both responses
     advertise cacheScope: public with a positive TTL. It also checks that
-    comparable pages of a list keep the same cache scope. Findings do not
+    each principal's list pages keep the same cache scope. Findings do not
     prove that a client shared a cached result.
 
   references:
