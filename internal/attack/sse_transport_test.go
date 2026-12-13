@@ -49,6 +49,28 @@ func TestSSE_ResponseIsRead(t *testing.T) {
 	}
 }
 
+func TestSSE_ContentType(t *testing.T) {
+	for _, tc := range []struct {
+		contentType string
+		accepted    bool
+	}{
+		{"TEXT/EVENT-STREAM; Charset=UTF-8", true},
+		{`application/json; note="text/event-stream"`, false},
+	} {
+		t.Run(tc.contentType, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")
+			}))
+			defer srv.Close()
+			resp, err := post(t, srv.URL)
+			if err != nil || resp.IsAccepted() != tc.accepted {
+				t.Fatalf("response=%+v, err=%v, want accepted=%t", resp, err, tc.accepted)
+			}
+		})
+	}
+}
+
 // The binding lets a server emit notifications on the POST stream before the
 // response. Taking the FIRST data event made a progress notification the parsed
 // reply, so the real result was never seen and the surface read as refused.

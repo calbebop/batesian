@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"time"
 
@@ -273,8 +272,7 @@ func openSubscription(ctx context.Context, client *http.Client, session mcpSessi
 		resp.Body.Close()
 		return nil, true, nil
 	}
-	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if resp.StatusCode != http.StatusOK || mediaErr != nil || mediaType != "text/event-stream" {
+	if resp.StatusCode != http.StatusOK || !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		if subscriptionAuthError(body, id) {

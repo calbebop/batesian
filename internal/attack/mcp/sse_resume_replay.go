@@ -303,7 +303,7 @@ func (e *SSEResumeReplayExecutor) sseCollect(ctx context.Context, client *http.C
 	if resp.StatusCode/100 != 2 {
 		return nil, resp.StatusCode, nil
 	}
-	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		return nil, resp.StatusCode, fmt.Errorf("unexpected SSE content type")
 	}
 	limited := &io.LimitedReader{R: resp.Body, N: maxSSECollectBytes + 1}

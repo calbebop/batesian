@@ -494,8 +494,7 @@ func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.
 	defer resp.Body.Close()
 
 	var respBody []byte
-	ct := resp.Header.Get("Content-Type")
-	if strings.Contains(ct, "text/event-stream") {
+	if sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		// SSE streams never close; read only up to the response event then stop.
 		if firstSSE {
 			respBody, err = sse.FirstData(resp.Body, limit)

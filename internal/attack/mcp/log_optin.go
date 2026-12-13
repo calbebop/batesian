@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
 	"github.com/calbebop/batesian/internal/sse"
@@ -210,7 +209,7 @@ func (e *LogOptInExecutor) emitsLogFrame(ctx context.Context, raw *http.Client, 
 	if resp.StatusCode/100 != 2 {
 		return logUnreadable
 	}
-	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		// A single JSON object cannot carry a notification frame, so nothing about the
 		// gate follows from it either way.
 		return logUnreadable

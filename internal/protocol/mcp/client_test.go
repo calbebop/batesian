@@ -864,6 +864,35 @@ func TestReadResponseBodyRejectsUnmatchedSSE(t *testing.T) {
 	}
 }
 
+func TestSSEContentType(t *testing.T) {
+	const frame = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n"
+	const payload = `{"jsonrpc":"2.0","id":1,"result":{}}`
+	for _, reader := range []struct {
+		name string
+		read func(*http.Response) ([]byte, error)
+	}{
+		{"readBody", readBody},
+		{"readResponseBody", func(resp *http.Response) ([]byte, error) { return readResponseBody(resp, 1) }},
+	} {
+		for _, tc := range []struct {
+			contentType string
+			want        string
+		}{
+			{"TEXT/EVENT-STREAM; Charset=UTF-8", payload},
+			{`application/json; note="text/event-stream"`, frame},
+		} {
+			t.Run(reader.name+"/"+tc.contentType, func(t *testing.T) {
+				resp := &http.Response{Header: make(http.Header), Body: io.NopCloser(strings.NewReader(frame))}
+				resp.Header.Set("Content-Type", tc.contentType)
+				body, err := reader.read(resp)
+				if err != nil || string(body) != tc.want {
+					t.Fatalf("body=%q, err=%v, want %q", body, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestResponseIDMatchesPreservesType(t *testing.T) {
 	for _, tc := range []struct {
 		body     string
