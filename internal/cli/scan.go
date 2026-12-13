@@ -152,6 +152,9 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 	if cfg.MCPSubscriptionProbe != nil && target != cfg.Target {
 		return errors.New("mcp_subscription_probe cannot be used with a different --target")
 	}
+	if cfg.MCPEventsPollProbe != nil && target != cfg.Target {
+		return errors.New("mcp_events_poll_probe cannot be used with a different --target")
+	}
 	if cfg.MCPFilesystemSuffixProbe != nil && target != cfg.Target {
 		return errors.New("mcp_filesystem_suffix_probe cannot be used with a different --target")
 	}
@@ -187,6 +190,9 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 	if cfg.A2ABatchProbe != nil {
 		redactor.addSecret(cfg.A2ABatchProbe.TaskID)
 		redactor.addSecret(cfg.A2ABatchProbe.PrivateMarker)
+	}
+	if cfg.MCPEventsPollProbe != nil {
+		redactor.addSecret(cfg.MCPEventsPollProbe.PrivateMarker)
 	}
 	if token == "" {
 		token = firstNonEmpty(cfg.Token, os.Getenv("BATESIAN_TOKEN"))
@@ -313,6 +319,14 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 			TriggerTool: p.TriggerTool, TriggerArguments: p.TriggerArguments,
 		}
 	}
+	var eventsPollProbe *attackpkg.MCPEventsPollProbe
+	if p := cfg.MCPEventsPollProbe; p != nil {
+		eventsPollProbe = &attackpkg.MCPEventsPollProbe{
+			Owner: p.Owner, Caller: p.Caller, EventName: p.EventName,
+			EventArguments: p.EventArguments, TriggerTool: p.TriggerTool,
+			TriggerArguments: p.TriggerArguments, PrivateMarker: p.PrivateMarker,
+		}
+	}
 	var filesystemSuffixProbe *attackpkg.MCPFilesystemSuffixProbe
 	if p := cfg.MCPFilesystemSuffixProbe; p != nil {
 		filesystemSuffixProbe = &attackpkg.MCPFilesystemSuffixProbe{AllowedDirectory: p.AllowedDirectory}
@@ -426,6 +440,7 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 		MCPScopeTools:               mcpScopeTools,
 		MCPInvokeTools:              mcpInvokeTools,
 		MCPSubscriptionProbe:        subscriptionProbe,
+		MCPEventsPollProbe:          eventsPollProbe,
 		MCPFilesystemSuffixProbe:    filesystemSuffixProbe,
 		MCPFilesystemSymlinkProbe:   filesystemSymlinkProbe,
 		MCPFetchRobotsProbe:         fetchRobotsProbe,

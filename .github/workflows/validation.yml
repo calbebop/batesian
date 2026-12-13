@@ -199,7 +199,7 @@ jobs:
           BATESIAN_BIN: ./batesian
 
   fastmcp-target:
-    name: MCP false-positive + true-positive gate (FastMCP, third-party)
+    name: MCP secured FastMCP compatibility gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -224,7 +224,7 @@ jobs:
 
       - name: Install FastMCP
         # Track current FastMCP defaults so upstream security drift breaks this gate.
-        run: pip install "fastmcp>=3"
+        run: pip install "fastmcp>=4.2.9"
 
       - name: Build batesian
         # Inject version and commit so validation scans do not use batesian/dev.

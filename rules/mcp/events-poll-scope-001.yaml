@@ -1,0 +1,28 @@
+id: mcp-events-poll-scope-001
+info:
+  name: MCP Cross-Principal Event Poll
+  author: batesian
+  severity: medium
+  description: |
+    With an operator-owned disposable event, establishes two replay cursors,
+    triggers one marked occurrence, and checks whether another principal can
+    poll that occurrence. A match is an indicator of an authorization boundary
+    that may be too broad.
+
+  references:
+    - https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx
+    - https://cwe.mitre.org/data/definitions/863.html
+
+  tags:
+    - mcp
+    - authorization
+    - events
+    - cwe-863
+
+attack:
+  protocol: mcp
+  type: mcp-events-poll-scope
+
+remediation: |
+  Authorize event delivery for each polling principal and subscription
+  argument set. Restrict private event payloads to their intended audience.
