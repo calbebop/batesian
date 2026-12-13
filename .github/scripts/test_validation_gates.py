@@ -152,13 +152,32 @@ class OutcomeTests(unittest.TestCase):
         for field in ("skipped", "errors"):
             with self.subTest(field=field):
                 scans = [(set(), report()),
-                         ({"mcp-dns-rebind-origin-001"}, report(
-                             findings=["mcp-dns-rebind-origin-001"], **{field: [rid]}))]
+                         (set(), report(outcomes=["mcp-dns-rebind-origin-001"],
+                                        **{field: [rid]}))]
                 with patch.object(validate_fastmcp, "start", return_value=(None, None)), \
                      patch.object(validate_fastmcp, "stop"), \
+                     patch.object(validate_fastmcp, "foreign_origin_status", return_value=403), \
                      patch.object(validate_fastmcp, "scan", side_effect=scans):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(validate_fastmcp.main(), 1)
+
+    def test_fastmcp_requires_origin_guard(self):
+        dns_rule = "mcp-dns-rebind-origin-001"
+        clean_rule = "mcp-tool-poisoning-001"
+        for status, cred_doc, expected in (
+            (403, report(outcomes=[dns_rule, clean_rule]), 0),
+            (200, report(outcomes=[dns_rule, clean_rule]), 1),
+            (403, report(skipped=[dns_rule], outcomes=[clean_rule]), 1),
+            (403, report(errors=[dns_rule], outcomes=[clean_rule]), 1),
+        ):
+            with self.subTest(status=status, cred_doc=cred_doc):
+                scans = [(set(), report()), (set(), cred_doc)]
+                with patch.object(validate_fastmcp, "start", return_value=(None, None)), \
+                     patch.object(validate_fastmcp, "stop"), \
+                     patch.object(validate_fastmcp, "foreign_origin_status", return_value=status), \
+                     patch.object(validate_fastmcp, "scan", side_effect=scans):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(validate_fastmcp.main(), expected)
 
     def test_push_callback_signed_rejects_rule_error(self):
         rid = validate_push_callback_auth.RULE
