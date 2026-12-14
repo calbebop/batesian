@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
 	"github.com/calbebop/batesian/internal/endpoint"
+	"github.com/calbebop/batesian/internal/sse"
 )
 
 func (e *SubscriptionScopeExecutor) probeREST(ctx context.Context, target, randID string,
@@ -164,7 +164,7 @@ func (e *SubscriptionScopeExecutor) restTaskRequest(ctx context.Context, client 
 		resp.StatusCode == http.StatusNotFound {
 		return subscriptionProbe{kind: subscriptionDenied}
 	}
-	if !resp.IsSuccess() || (stream && !strings.Contains(strings.ToLower(resp.Headers.Get("Content-Type")), "text/event-stream")) ||
+	if !resp.IsSuccess() || (stream && !sse.IsEventStreamContentType(resp.Headers.Get("Content-Type"))) ||
 		(!stream && (!resp.IsJSON() || isJSONRPCError(resp.Body))) {
 		return subscriptionProbe{}
 	}

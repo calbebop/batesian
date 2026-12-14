@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -83,8 +82,7 @@ func boundedSubscription(resp *http.Response, err error, requestID string) (*lat
 		_ = resp.Body.Close()
 		return nil, subscriptionUnsupported
 	}
-	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if resp.StatusCode != http.StatusOK || mediaErr != nil || !strings.EqualFold(mediaType, "text/event-stream") {
+	if resp.StatusCode != http.StatusOK || !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		_ = resp.Body.Close()
 		return nil, subscriptionUnknown
 	}

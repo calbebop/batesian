@@ -488,8 +488,7 @@ func (c *Client) newRequest(ctx context.Context, ep string, body []byte) (*http.
 // readBody reads the response body, handling both plain JSON and SSE streams.
 // For SSE, it extracts the payload from the first "data:" line.
 func readBody(resp *http.Response) ([]byte, error) {
-	ct := resp.Header.Get("Content-Type")
-	if strings.Contains(ct, "text/event-stream") {
+	if sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		return readFirstSSEData(resp.Body)
 	}
 	// Read one byte past the limit so exceeding it is detectable, matching the
@@ -507,7 +506,7 @@ func readBody(resp *http.Response) ([]byte, error) {
 }
 
 func readResponseBody(resp *http.Response, id interface{}) ([]byte, error) {
-	if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		payload, found, err := sse.FirstMatching(resp.Body, maxBodyBytes, func(data []byte) bool {
 			return !json.Valid(data) || sse.IsJSONRPCResponse(data) && responseIDMatches(data, id)
 		})

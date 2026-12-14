@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
+	"github.com/calbebop/batesian/internal/sse"
 )
 
 // SubscriptionScopeExecutor compares task reads and subscriptions across principals.
@@ -199,7 +200,7 @@ func (e *SubscriptionScopeExecutor) taskRequest(ctx context.Context, c *attack.H
 		}
 		return subscriptionProbe{}
 	}
-	if stream && !strings.Contains(strings.ToLower(resp.Headers.Get("Content-Type")), "text/event-stream") {
+	if stream && !sse.IsEventStreamContentType(resp.Headers.Get("Content-Type")) {
 		return subscriptionProbe{}
 	}
 	state, matched := taskStateForID(resp.Body, taskID)
