@@ -594,14 +594,18 @@ v0.3.0, is also sent for older servers). A required extension is a capability th
 server states clients must activate, so the spec requires the server to reject
 requests that do not (`ExtensionSupportRequiredError`). This rule is card-driven
 and confirms a fail-open downgrade only after a control activates **all**
-required extensions. Each test omits one required URI while retaining the
-others. The v0.3 fallback uses `message/send` without a v1 version header. A
-**confirmed** finding requires a processed Task or distinct agent Message when
-one URI is missing. A correlated `ExtensionSupportRequiredError` is a clean
-rejection. The rule tests at most four omissions and caps the two activation
-headers at 4 KiB combined. Untested extensions and oversized headers produce
-an explicit incomplete result. Malformed `capabilities.extensions` entries also
-make the check inconclusive.
+required extensions on JSON-RPC, advertised HTTP+JSON, and a configured gRPC
+binding. Each test omits one required URI while retaining the others. The
+JSON-RPC v0.3 fallback uses `message/send` without a v1 version header. A
+**confirmed** finding requires a processed Task or agent Message when one URI
+is missing. JSON-RPC replies must match the request ID; HTTP+JSON and gRPC
+Task replies need a readback containing the unique probe text, and Message
+replies need that text. A binding-specific `ExtensionSupportRequiredError` is
+a clean rejection. The rule tests at most four omissions per binding and caps
+the two activation headers at 4 KiB combined. It checks up to eight HTTP+JSON
+interfaces and four gRPC tenant routes. Untested extensions, bindings, and
+oversized headers produce an incomplete result. Malformed
+`capabilities.extensions` entries also make the check inconclusive.
 Findings identify the extension by its position in the card without copying its URI.
 
 ---

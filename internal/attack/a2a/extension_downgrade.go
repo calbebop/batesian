@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -64,7 +65,6 @@ func (e *ExtensionDowngradeExecutor) Execute(ctx context.Context, target string,
 		}
 		return fmt.Errorf("%w: unobserved Agent Card read: %s", err, cardReadReason)
 	}
-	endpoint, ok := resolveA2AEndpoint(ctx, client, vars.BaseURL)
 	if !cardServed {
 		return nil, withCardReadReason(fmt.Errorf("%w: required extensions could not be read from an Agent Card at %s",
 			attack.ErrInconclusive, vars.BaseURL))
@@ -72,10 +72,6 @@ func (e *ExtensionDowngradeExecutor) Execute(ctx context.Context, target string,
 	if len(required) == 0 {
 		return nil, withCardReadReason(nil)
 	}
-	if !ok {
-		return nil, withCardReadReason(attack.ErrInconclusive)
-	}
-
 	required = distinctExtensions(required)
 	for _, uri := range required {
 		if strings.ContainsAny(uri, ",\r\n") {
@@ -86,9 +82,41 @@ func (e *ExtensionDowngradeExecutor) Execute(ctx context.Context, target string,
 	if 2*valueBytes+len(a2aExtensionsHeader)+len(a2aExtensionsHeaderLegacy) > maxExtensionHeaderBytes {
 		return nil, withCardReadReason(fmt.Errorf("%w: required extension activation headers exceed the %d-byte probe limit", attack.ErrInconclusive, maxExtensionHeaderBytes))
 	}
-	accepted, shape, ctrlObs, _ := e.sendMessage(ctx, client, endpoint, activationHeaders(required), vars.RandID, vars.RandID+"-control", "")
+	var findings []attack.Finding
+	var incomplete error
+	tested := false
+	if endpoint, ok := resolveA2AEndpoint(ctx, client, vars.BaseURL); ok {
+		tested = true
+		found, err := e.probeJSONRPC(ctx, client, endpoint, required, vars.RandID)
+		findings = append(findings, found...)
+		incomplete = errors.Join(incomplete, err)
+	}
+	restFindings, restErr, restTested := e.probeRESTBindings(ctx, client, vars.BaseURL, opts, required, vars.RandID)
+	findings = append(findings, restFindings...)
+	incomplete = errors.Join(incomplete, restErr)
+	tested = tested || restTested
+	if opts.A2AGRPCTarget != "" {
+		grpcFindings, grpcErr, grpcTested := e.probeGRPCBindings(ctx, client, vars.BaseURL, opts, required, vars.RandID)
+		findings = append(findings, grpcFindings...)
+		incomplete = errors.Join(incomplete, grpcErr)
+		tested = tested || grpcTested
+	}
+	if !tested {
+		incomplete = errors.Join(incomplete, fmt.Errorf("%w: no testable A2A binding was found", attack.ErrInconclusive))
+	}
+	if cardReadReason != "" {
+		for i := range findings {
+			findings[i].Evidence += "\nunobserved Agent Card read: " + cardReadReason
+		}
+	}
+	return findings, withCardReadReason(incomplete)
+}
+
+func (e *ExtensionDowngradeExecutor) probeJSONRPC(ctx context.Context, client *attack.HTTPClient,
+	endpoint string, required []string, randID string) ([]attack.Finding, error) {
+	accepted, shape, ctrlObs, _ := e.sendMessage(ctx, client, endpoint, activationHeaders(required), randID, randID+"-control", "")
 	if !accepted {
-		return nil, withCardReadReason(ctrlObs.err())
+		return nil, ctrlObs.err()
 	}
 	var incomplete []string
 	if ctrlObs.rank >= setupOtherRefusal {
@@ -99,16 +127,13 @@ func (e *ExtensionDowngradeExecutor) Execute(ctx context.Context, target string,
 		remaining := append([]string(nil), required[:i]...)
 		remaining = append(remaining, required[i+1:]...)
 		omitted, _, _, rejectedRequired := e.sendMessage(ctx, client, endpoint,
-			activationHeaders(remaining), vars.RandID, fmt.Sprintf("%s-omitted-%d", vars.RandID, i), shape)
+			activationHeaders(remaining), randID, fmt.Sprintf("%s-omitted-%d", randID, i), shape)
 		if omitted {
 			finding := e.finding(endpoint, i+1, len(required), shape)
-			if cardReadReason != "" {
-				finding.Evidence += "\nunobserved Agent Card read: " + cardReadReason
-			}
 			if i+1 < len(required) {
 				incomplete = append(incomplete, fmt.Sprintf("%d of %d required extensions not tested after the finding", len(required)-i-1, len(required)))
 			}
-			return []attack.Finding{finding}, withCardReadReason(extensionCoverageError(incomplete))
+			return []attack.Finding{finding}, extensionCoverageError(incomplete)
 		}
 		if !rejectedRequired {
 			incomplete = append(incomplete, fmt.Sprintf("omitting required extension %d of %d did not produce a correlated extension-policy rejection", i+1, len(required)))
@@ -117,7 +142,7 @@ func (e *ExtensionDowngradeExecutor) Execute(ctx context.Context, target string,
 	if limit < len(required) {
 		incomplete = append(incomplete, fmt.Sprintf("tested %d of %d required extensions; probe limit reached", limit, len(required)))
 	}
-	return nil, withCardReadReason(extensionCoverageError(incomplete))
+	return nil, extensionCoverageError(incomplete)
 }
 
 func distinctExtensions(uris []string) []string {
@@ -253,7 +278,8 @@ func (e *ExtensionDowngradeExecutor) finding(endpoint string, position, total in
 		Evidence: fmt.Sprintf(
 			"endpoint: %s (shape %s)\nrequired extension: %d of %d (URI omitted)\nall required extensions activated: accepted\nselected required extension omitted: accepted",
 			endpoint, shape, position, total),
-		Remediation: e.rule.Remediation,
-		TargetURL:   endpoint,
+		Remediation:    e.rule.Remediation,
+		TargetURL:      endpoint,
+		FingerprintKey: fmt.Sprintf("%s:omission-%d", shape, position),
 	}
 }

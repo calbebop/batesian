@@ -19,15 +19,17 @@ info:
       1. Fetch the agent card and collect extensions with `required: true`. If
          the card declares no required extension, there is nothing to downgrade
          (no finding).
-      2. Control: send a SendMessage that activates every required extension.
-         If this is rejected too (e.g. messaging
-         needs credentials we do not hold), the rule cannot test and emits no
-         finding.
+      2. Control: send a SendMessage that activates every required extension on
+         the discovered JSON-RPC and advertised HTTP+JSON bindings, plus a
+         configured gRPC binding. If the control cannot be verified, that
+         binding is incomplete.
       3. Test: omit one required URI at a time while retaining the others.
-         Acceptance of a valid Task or distinct agent Message is confirmed.
-         A correlated required-extension error is clean. At most four omissions
-         are tested; the combined activation headers are capped at 4 KiB.
-         Uncovered extensions are reported as incomplete.
+         Acceptance requires a correlated response: the request ID for
+         JSON-RPC, or a unique probe marker in a Task readback or Message for
+         HTTP+JSON and gRPC. A protocol-specific required-extension error is
+         clean. At most four omissions are tested per binding; the combined
+         activation headers are capped at 4 KiB. Uncovered extensions and
+         bindings are reported as incomplete.
 
   references:
     - https://a2a-protocol.org/v1.0.1/specification/
