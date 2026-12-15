@@ -1,6 +1,6 @@
 # MCP Attack Rules
 
-Batesian ships **43 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+Batesian ships **44 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to MCP-specific semantics
 (OAuth 2.1 authorization, DCR, audience binding, discovery-chain metadata-fetch
@@ -174,6 +174,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-oauth-resource-metadata-001` | [OAuth Protected Resource Metadata](#mcp-oauth-resource-metadata-001) | Medium | indicator | CWE-436 |
 | `mcp-token-replay-001` | [OAuth Token Signature and Audience Validation Bypass](#mcp-token-replay-001) | High / Critical | confirmed | CWE-294 |
 | `mcp-resources-unauth-001` | [Unauthenticated Resource Read](#mcp-resources-unauth-001) | Info / High | indicator | CWE-200 |
+| `mcp-resource-cursor-replay-001` | [Resource Cursor Replay Across Principals](#mcp-resource-cursor-replay-001) | Medium | confirmed | CWE-200 |
 | `mcp-prompt-unauth-001` | [Prompt Templates Without Authentication](#mcp-prompt-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
 | `mcp-tools-unauth-001` | [Tools Listed Without Authentication](#mcp-tools-unauth-001) | Info | indicator | - |
 | `mcp-completion-unauth-001` | [completion/complete Without Authentication](#mcp-completion-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
@@ -389,6 +390,24 @@ Reading only the first would leave the severity to the server's list order, so
 a public README listed ahead of database credentials could hide a concerning
 read. The evidence states how many resources were examined and listed, so a
 bounded run is distinguishable from one that examined every resource.
+
+---
+
+### mcp-resource-cursor-replay-001
+
+**Resource Cursor Replay Across Principals** | Severity: Medium | confirmed | CWE-200
+
+On the `2026-07-28` wire, this rule walks `resources/list` for two configured
+principals. It selects a resource on a later owner page that is absent from the
+reader's complete listing. The owner must read it successfully, while the reader
+and an anonymous caller must be denied direct reads. It repeats the owner's page
+and then sends its cursor with the reader's credentials. A **confirmed** finding
+requires the same resource metadata in the replay response. The rule checks
+both directions, up to four pages and four candidates per direction.
+
+Rejected cursors are clean for the tested candidate. An incomplete list, changed
+metadata, missing read controls, or a changed reader baseline remains **not
+tested**. Resource URIs, metadata, cursor values, and content stay out of findings.
 
 ---
 

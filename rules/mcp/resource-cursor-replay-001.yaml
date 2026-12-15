@@ -1,0 +1,35 @@
+id: mcp-resource-cursor-replay-001
+info:
+  name: MCP Resource Cursor Replay Across Principals
+  author: batesian
+  severity: medium
+  description: |
+    Checks whether replaying one principal's resources/list cursor under another
+    principal exposes private resource metadata on the 2026-07-28 wire. The rule
+    requires complete listings for both principals, a resource on a later owner
+    page that is absent from the reader's listing, a successful owner read, and
+    denied reader and anonymous reads. It repeats the owner page and reports
+    only when the reader's replay returns the same resource metadata. Changed
+    controls, malformed pages, and incomplete walks are inconclusive. It checks
+    up to four pages per listing and four candidates per direction.
+
+  references:
+    - https://modelcontextprotocol.io/specification/2026-07-28/server/resources
+    - https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination
+    - https://cwe.mitre.org/data/definitions/200.html
+
+  tags:
+    - mcp
+    - resources
+    - pagination
+    - authorization
+    - cwe-200
+
+attack:
+  protocol: mcp
+  type: mcp-resource-cursor-replay
+
+remediation: |
+  Apply the caller's authorization to every resources/list page. Bind cursors
+  and cached pages to that authorization context, or reject a cursor issued
+  under a different context. Keep resource metadata and read access consistent.
