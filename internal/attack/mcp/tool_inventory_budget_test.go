@@ -83,6 +83,21 @@ func TestToolInventoryItemBudgetAcrossUniqueCursors(t *testing.T) {
 	}
 }
 
+func TestToolInventoryItemBudgetKeepsPagePrefix(t *testing.T) {
+	server, calls := budgetToolFixture(t, map[int]budgetToolPage{
+		3: {tools: []interface{}{
+			budgetTool("first", "safe"), budgetTool("second", "safe"), budgetTool("third", "safe"),
+		}},
+	})
+	defer server.Close()
+	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
+	if complete || len(tools) != 2 || calls.Load() != 1 || budget.usedItems != 2 ||
+		!strings.Contains(string(tools[0]), `"first"`) || strings.Contains(string(tools[1]), `"third"`) {
+		t.Fatalf("complete=%v tools=%q calls=%d budget=%+v", complete, tools, calls.Load(), budget)
+	}
+}
+
 func TestToolInventoryNullTerminalCursor(t *testing.T) {
 	server, calls := budgetToolFixture(t, map[int]budgetToolPage{
 		3: {tools: []interface{}{budgetTool("first", "safe")}, nextNull: true},
@@ -151,6 +166,21 @@ func TestToolPoisoningBudgetAcrossRepeatedReads(t *testing.T) {
 	}
 }
 
+func TestToolPoisoningBudgetKeepsPagePrefix(t *testing.T) {
+	server, calls := budgetToolFixture(t, map[int]budgetToolPage{
+		3: {tools: []interface{}{
+			budgetTool("first", "hidden\u200b text"), budgetTool("second", "safe"),
+		}},
+	})
+	defer server.Close()
+	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 1}
+	executor := NewToolPoisoningExecutor(attack.RuleContext{ID: "mcp-tool-poisoning-001"})
+	findings, complete := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), &budget)
+	if complete || calls.Load() != 1 || len(findings) != 1 || !strings.Contains(findings[0].Title, "hidden characters") {
+		t.Fatalf("complete=%v calls=%d findings=%+v", complete, calls.Load(), findings)
+	}
+}
+
 func TestToolsUnauthBudgetKeepsObservedCount(t *testing.T) {
 	server, calls := budgetToolFixture(t, map[int]budgetToolPage{
 		3: {tools: []interface{}{budgetTool("first", "safe")}, next: budgetCursor("cursor-3")},
@@ -163,6 +193,38 @@ func TestToolsUnauthBudgetKeepsObservedCount(t *testing.T) {
 	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
 	if determined || calls.Load() != 2 || len(findings) != 1 ||
 		!strings.Contains(findings[0].Title, "2 tool(s)") || !strings.Contains(findings[0].Evidence, "listing incomplete") {
+		t.Fatalf("determined=%v calls=%d findings=%+v", determined, calls.Load(), findings)
+	}
+}
+
+func TestToolsUnauthBudgetKeepsPagePrefix(t *testing.T) {
+	server, calls := budgetToolFixture(t, map[int]budgetToolPage{
+		3: {tools: []interface{}{
+			budgetTool("first", "safe"), budgetTool("second", "safe"), budgetTool("third", "safe"),
+		}},
+	})
+	defer server.Close()
+	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	executor := NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"})
+	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
+	if determined || calls.Load() != 1 || len(findings) != 1 ||
+		!strings.Contains(findings[0].Title, "2 tool(s)") || !strings.Contains(findings[0].Evidence, "listing incomplete") {
+		t.Fatalf("determined=%v calls=%d findings=%+v", determined, calls.Load(), findings)
+	}
+}
+
+func TestToolsUnauthDefaultBudgetKeepsLargePageFinding(t *testing.T) {
+	tools := make([]interface{}, toolInventoryMaxItems+1)
+	for i := range tools {
+		tools[i] = budgetTool("tool", "safe")
+	}
+	server, calls := budgetToolFixture(t, map[int]budgetToolPage{3: {tools: tools}})
+	defer server.Close()
+	budget := defaultToolInventoryBudget()
+	executor := NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"})
+	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
+	if determined || calls.Load() != 1 || len(findings) != 1 ||
+		!strings.Contains(findings[0].Title, "512 tool(s)") || !strings.Contains(findings[0].Evidence, "listing incomplete") {
 		t.Fatalf("determined=%v calls=%d findings=%+v", determined, calls.Load(), findings)
 	}
 }

@@ -94,13 +94,16 @@ func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *at
 		return nil, false
 	}
 	toolsRaw, ok := result["tools"].([]interface{})
-	if !ok || !budget.addItems(len(toolsRaw)) {
+	if !ok {
 		return nil, false
 	}
+	taken := budget.takeItems(len(toolsRaw))
+	capped := taken < len(toolsRaw)
+	toolsRaw = toolsRaw[:taken]
 	cursor, more, validCursor := toolsListCursor(result)
-	complete := validCursor && !more
+	complete := validCursor && !more && !capped
 	seen := map[string]bool{}
-	for page := 1; page < 10 && more; page++ {
+	for page := 1; page < 10 && more && !capped; page++ {
 		if seen[cursor] {
 			break
 		}
@@ -122,10 +125,14 @@ func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *at
 			break
 		}
 		pageTools, ok := pageResult["tools"].([]interface{})
-		if !ok || !budget.addItems(len(pageTools)) {
+		if !ok {
 			break
 		}
-		toolsRaw = append(toolsRaw, pageTools...)
+		taken = budget.takeItems(len(pageTools))
+		toolsRaw = append(toolsRaw, pageTools[:taken]...)
+		if taken < len(pageTools) {
+			break
+		}
 		cursor, more, validCursor = toolsListCursor(pageResult)
 		if !validCursor {
 			break

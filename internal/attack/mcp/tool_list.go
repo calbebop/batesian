@@ -35,12 +35,13 @@ func (b *toolInventoryBudget) addBody(size int) bool {
 	return true
 }
 
-func (b *toolInventoryBudget) addItems(count int) bool {
-	if count > b.maxItems-b.usedItems {
-		return false
+func (b *toolInventoryBudget) takeItems(count int) int {
+	remaining := b.maxItems - b.usedItems
+	if count > remaining {
+		count = remaining
 	}
 	b.usedItems += count
-	return true
+	return count
 }
 
 func boundedToolListPost(ctx context.Context, client *attack.HTTPClient, s mcpSession,
@@ -106,10 +107,11 @@ func listToolPagesBudgetWith(ctx context.Context, client *attack.HTTPClient, s m
 		if more && (json.Unmarshal(body.Result.NextCursor, &cursor) != nil || seen[cursor]) {
 			return tools, false
 		}
-		if !budget.addItems(len(*body.Result.Tools)) {
+		taken := budget.takeItems(len(*body.Result.Tools))
+		tools = append(tools, (*body.Result.Tools)[:taken]...)
+		if taken < len(*body.Result.Tools) {
 			return tools, false
 		}
-		tools = append(tools, *body.Result.Tools...)
 		if !more {
 			return tools, true
 		}
