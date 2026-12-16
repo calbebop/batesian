@@ -9,6 +9,52 @@ import (
 
 const toolListPageCap = 10
 
+const (
+	toolInventoryMaxBytes = 4 << 20
+	toolInventoryMaxItems = 512
+)
+
+type toolInventoryBudget struct {
+	maxBytes, maxItems   int
+	usedBytes, usedItems int
+}
+
+func defaultToolInventoryBudget() toolInventoryBudget {
+	return toolInventoryBudget{maxBytes: toolInventoryMaxBytes, maxItems: toolInventoryMaxItems}
+}
+
+func (b *toolInventoryBudget) remainingBytes() int {
+	return b.maxBytes - b.usedBytes
+}
+
+func (b *toolInventoryBudget) addBody(size int) bool {
+	if size > b.remainingBytes() {
+		return false
+	}
+	b.usedBytes += size
+	return true
+}
+
+func (b *toolInventoryBudget) addItems(count int) bool {
+	if count > b.maxItems-b.usedItems {
+		return false
+	}
+	b.usedItems += count
+	return true
+}
+
+func boundedToolListPost(ctx context.Context, client *attack.HTTPClient, s mcpSession,
+	id int, params map[string]interface{}, attach func(map[string]string), budget *toolInventoryBudget) (*attack.Response, error) {
+	if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+		return nil, nil
+	}
+	headers, body := s.request(id, "tools/list", params)
+	if attach != nil {
+		attach(headers)
+	}
+	return client.POSTLimited(ctx, s.Endpoint, headers, body, int64(budget.remainingBytes()))
+}
+
 // listToolPages returns only complete, correlated listings.
 func listToolPages(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int) ([]json.RawMessage, bool) {
 	return listToolPagesWith(ctx, client, s, startID, nil)
@@ -16,14 +62,27 @@ func listToolPages(ctx context.Context, client *attack.HTTPClient, s mcpSession,
 
 func listToolPagesWith(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int,
 	attach func(map[string]string)) ([]json.RawMessage, bool) {
+	budget := defaultToolInventoryBudget()
+	tools, complete := listToolPagesBudgetWith(ctx, client, s, startID, attach, &budget)
+	if !complete {
+		return nil, false
+	}
+	return tools, true
+}
+
+func listToolPagesBudgetWith(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int,
+	attach func(map[string]string), budget *toolInventoryBudget) ([]json.RawMessage, bool) {
 	tools := make([]json.RawMessage, 0)
 	seen := map[string]bool{}
 	var params map[string]interface{}
 	for page := 0; page < toolListPageCap; page++ {
 		id := startID + page
-		resp, err := s.postShaping(ctx, client, id, "tools/list", params, attach)
+		resp, err := boundedToolListPost(ctx, client, s, id, params, attach, budget)
 		if verdict, _ := classifyProbe(resp, err, id); verdict != probeAnswered {
-			return nil, false
+			return tools, false
+		}
+		if !budget.addBody(len(resp.Body)) {
+			return tools, false
 		}
 		var body struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -40,18 +99,22 @@ func listToolPagesWith(ctx context.Context, client *attack.HTTPClient, s mcpSess
 			json.Unmarshal(body.ID, &responseID) != nil || responseID != id ||
 			body.Result == nil || body.Result.Tools == nil || len(body.Error) != 0 ||
 			(s.Era == EraModern && body.Result.ResultType != "complete") {
-			return nil, false
+			return tools, false
+		}
+		more := len(body.Result.NextCursor) > 0 && string(body.Result.NextCursor) != "null"
+		var cursor string
+		if more && (json.Unmarshal(body.Result.NextCursor, &cursor) != nil || seen[cursor]) {
+			return tools, false
+		}
+		if !budget.addItems(len(*body.Result.Tools)) {
+			return tools, false
 		}
 		tools = append(tools, *body.Result.Tools...)
-		if len(body.Result.NextCursor) == 0 {
+		if !more {
 			return tools, true
-		}
-		var cursor string
-		if string(body.Result.NextCursor) == "null" || json.Unmarshal(body.Result.NextCursor, &cursor) != nil || seen[cursor] {
-			return nil, false
 		}
 		seen[cursor] = true
 		params = map[string]interface{}{"cursor": cursor}
 	}
-	return nil, false
+	return tools, false
 }

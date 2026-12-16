@@ -10,6 +10,8 @@ info:
     unauthenticated caller. MCP authorization is optional, so a public catalog
     is informational unless the deployment expects it to be protected. The
     rule never invokes a tool and cannot establish invocation access.
+    The paginated inventory is limited to 4 MiB, 512 tools, and ten pages per wire.
+    Observed tools remain a finding when a limit leaves coverage incomplete.
 
   references:
     - https://modelcontextprotocol.io/specification/2026-07-28/server/tools
