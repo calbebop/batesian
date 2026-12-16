@@ -60,19 +60,33 @@ func (e *ToolPoisoningExecutor) Execute(ctx context.Context, target string, opts
 }
 
 func (e *ToolPoisoningExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession) ([]attack.Finding, bool) {
+	budget := defaultToolInventoryBudget()
+	return e.probeSessionBudget(ctx, client, session, &budget)
+}
+
+func (e *ToolPoisoningExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient,
+	session mcpSession, budget *toolInventoryBudget) ([]attack.Finding, bool) {
 	if !session.ServerSupports("tools") {
 		return nil, true
 	}
 
-	first, ok := listToolPages(ctx, client, session, 3)
-	if !ok {
+	first, complete := listToolPagesBudgetWith(ctx, client, session, 3, nil, budget)
+	if !complete && len(first) == 0 {
 		return nil, false
 	}
 	firstText := canonicalTools(first)
-	// Compare a second listing on the same wire for rapid changes.
-	second, ok := listToolPages(ctx, client, session, 3+toolListPageCap)
-	if !ok {
+	if !complete {
 		return e.manifestFindings(session, firstText, ""), false
+	}
+	// Compare a second listing on the same wire for rapid changes.
+	second, complete := listToolPagesBudgetWith(ctx, client, session, 3+toolListPageCap, nil, budget)
+	if !complete {
+		findings := e.manifestFindings(session, firstText, "")
+		if len(second) > 0 {
+			findings = appendNewManifestFindings(findings,
+				e.manifestFindings(session, canonicalTools(second), ""))
+		}
+		return findings, false
 	}
 	secondText := canonicalTools(second)
 
@@ -84,12 +98,16 @@ func (e *ToolPoisoningExecutor) probeSession(ctx context.Context, client *attack
 	if drift == "" {
 		return findings, true
 	}
+	return appendNewManifestFindings(findings, e.manifestFindings(session, secondText, "")), true
+}
+
+func appendNewManifestFindings(findings, additional []attack.Finding) []attack.Finding {
 	type findingKey struct{ title, evidence string }
 	seen := make(map[findingKey]struct{}, len(findings))
 	for _, finding := range findings {
 		seen[findingKey{finding.Title, finding.Evidence}] = struct{}{}
 	}
-	for _, finding := range e.manifestFindings(session, secondText, "") {
+	for _, finding := range additional {
 		key := findingKey{finding.Title, finding.Evidence}
 		if _, ok := seen[key]; ok {
 			continue
@@ -97,7 +115,7 @@ func (e *ToolPoisoningExecutor) probeSession(ctx context.Context, client *attack
 		findings = append(findings, finding)
 		seen[key] = struct{}{}
 	}
-	return findings, true
+	return findings
 }
 
 // canonicalTools preserves numbers and duplicate-member order while sorting keys.

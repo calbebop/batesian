@@ -446,8 +446,10 @@ modern discovery is denied, a modern-shaped direct list response can establish
 the wire instead. A modern server with no advertised tools is also checked by
 `tools/list`; a missing method produces no finding. An unknown name is not
 guaranteed harmless on a server under test. A protected list produces no finding.
-The rule records a verdict for each discovered wire. If pagination stops before
-the final page, the observed tools remain a finding and that wire is inconclusive.
+The rule records a verdict for each discovered wire. Its paginated inventory is
+capped at 4 MiB and 512 tools across ten pages per wire. If pagination or the
+budget stops the list, observed tools remain a finding and that wire is
+inconclusive.
 
 ---
 
@@ -1497,8 +1499,10 @@ tool is invoked:
    needed to detect slower changes across deployments.
 
 Both protocol wires are driven where a server serves them, since a manifest
-need not agree with itself across eras either. Each completed listing is
-inspected; findings shared by both are reported once.
+need not agree with itself across eras either. Each wire has a 4 MiB and 512
+tool budget shared by both reads, with ten pages per listing. Findings from
+examined pages remain when a limit stops a listing; coverage is inconclusive
+and drift is checked only when both listings complete.
 
 ---
 

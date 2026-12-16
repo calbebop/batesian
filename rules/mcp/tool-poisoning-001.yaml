@@ -35,8 +35,10 @@ info:
          whether a client used an outdated definition. Scheduled scans are
          needed to detect slower changes across deployments.
 
-    Each completed listing is inspected, with shared findings reported once.
-    No tool is invoked by this rule.
+    Reads are limited to 4 MiB and 512 tools per wire across both listings,
+    with ten pages per listing. Findings from examined pages remain when a
+    limit stops the read; coverage is inconclusive and drift requires two
+    complete listings. No tool is invoked by this rule.
 
     Both protocol wires are driven where a server serves them, since a
     manifest need not agree with itself across eras either.
