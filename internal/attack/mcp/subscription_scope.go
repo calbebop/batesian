@@ -63,10 +63,11 @@ func (e *SubscriptionScopeExecutor) Execute(ctx context.Context, target string, 
 	params := map[string]interface{}{"uri": probe.ResourceURI}
 	before := mrtrPost(ctx, ownerClient, session, owner, 10, "resources/read", params)
 	ownerContent := subscriptionContent(before.result, probe.ResourceURI)
-	if ownerContent == nil || !mrtrPost(ctx, callerClient, session, caller, 11, "resources/read", params).denied {
-		return nil, fmt.Errorf("%w: the owner needs readable content and the caller needs an explicit resource-read denial",
+	if ownerContent == nil {
+		return nil, fmt.Errorf("%w: the owner needs readable resource content",
 			attack.ErrInconclusive)
 	}
+	callerBeforeDenied := mrtrPost(ctx, callerClient, session, caller, 11, "resources/read", params).denied
 	schema, err := subscriptionToolSchema(ctx, ownerClient, session, owner, probe.TriggerTool)
 	if err != nil {
 		return nil, err
@@ -89,16 +90,34 @@ func (e *SubscriptionScopeExecutor) Execute(ctx context.Context, target string, 
 			attack.ErrInconclusive)
 	}
 	defer ownerStream.body.Close()
-	callerStream, denied, err := openSubscription(probeCtx, callerStreamClient, session, caller, 41, probe.ResourceURI)
-	if denied {
-		return nil, fmt.Errorf("%w: the caller subscription was denied without a positive caller authentication control",
+	var callerStream *subscriptionStream
+	var callerIncomplete error
+	if callerBeforeDenied {
+		stream, denied, err := openSubscription(probeCtx, callerStreamClient, session, caller, 41, probe.ResourceURI)
+		switch {
+		case denied:
+			callerIncomplete = fmt.Errorf("%w: the caller subscription was denied without a positive caller authentication control",
+				attack.ErrInconclusive)
+		case err != nil || stream == nil:
+			callerIncomplete = fmt.Errorf("%w: the caller subscription had no readable acknowledgment",
+				attack.ErrInconclusive)
+		default:
+			callerStream = stream
+			defer callerStream.body.Close()
+		}
+	} else {
+		callerIncomplete = fmt.Errorf("%w: the caller lacked an explicit resource-read denial",
 			attack.ErrInconclusive)
 	}
-	if err != nil || callerStream == nil {
-		return nil, fmt.Errorf("%w: the caller subscription had no readable acknowledgment",
-			attack.ErrInconclusive)
+	filterStream, filterDenied, filterErr := openSubscriptionFilter(probeCtx, ownerStreamClient, session, owner, 42,
+		map[string]interface{}{}, "")
+	if filterStream != nil {
+		defer filterStream.body.Close()
 	}
-	defer callerStream.body.Close()
+	if callerStream == nil && filterStream == nil {
+		return nil, errors.Join(callerIncomplete, fmt.Errorf("%w: no comparison subscription was established",
+			attack.ErrInconclusive))
+	}
 	if !subscriptionTrigger(probeCtx, ownerClient, session, owner, schema, probe) {
 		return nil, fmt.Errorf("%w: the approved update tool did not return a complete success",
 			attack.ErrInconclusive)
@@ -109,27 +128,62 @@ func (e *SubscriptionScopeExecutor) Execute(ctx context.Context, target string, 
 	}
 	after := mrtrPost(probeCtx, ownerClient, session, owner, 51, "resources/read", params)
 	updatedContent := subscriptionContent(after.result, probe.ResourceURI)
-	if updatedContent == nil || bytes.Equal(ownerContent, updatedContent) ||
-		!mrtrPost(probeCtx, callerClient, session, caller, 52, "resources/read", params).denied {
-		return nil, fmt.Errorf("%w: the resource content did not change or the caller's read denial did not persist",
+	if updatedContent == nil || bytes.Equal(ownerContent, updatedContent) {
+		return nil, fmt.Errorf("%w: the resource content did not change",
 			attack.ErrInconclusive)
 	}
-	if !callerStream.updated(probe.ResourceURI) {
-		return nil, fmt.Errorf("%w: no cross-principal update was observed in the bounded window",
+	if callerStream != nil && !mrtrPost(probeCtx, callerClient, session, caller, 52, "resources/read", params).denied {
+		callerIncomplete = fmt.Errorf("%w: the caller's resource-read denial did not persist",
+			attack.ErrInconclusive)
+		callerStream = nil
+	}
+	var callerUpdates chan bool
+	if callerStream != nil {
+		callerUpdates = make(chan bool, 1)
+		go func() { callerUpdates <- callerStream.updated(probe.ResourceURI) }()
+	}
+	var filterUpdates chan bool
+	if filterStream != nil {
+		filterUpdates = make(chan bool, 1)
+		go func() { filterUpdates <- filterStream.updated(probe.ResourceURI) }()
+	}
+	var findings []attack.Finding
+	incomplete := callerIncomplete
+	if callerUpdates != nil && <-callerUpdates {
+		ack := "included the resource"
+		if !callerStream.granted {
+			ack = "omitted the resource"
+		}
+		findings = append(findings, attack.Finding{
+			RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "medium", Confidence: attack.RiskIndicator,
+			Title:       "MCP resource update reached a principal denied resource read",
+			Description: fmt.Sprintf("%s was denied a read of %s's resource before and after an approved update, but received an update notification for that resource. Check whether subscription access is intended for principals without read access.", caller.name, owner.name),
+			Evidence: fmt.Sprintf("wire: MCP %s\nowner: %s\ncaller: %s\nowner resource content: changed after approved tool call\ncaller resource reads: denied before and after\nowner and caller: matching update notifications with their own subscription IDs\ncaller acknowledgment: %s\nresource URI, content, and tool arguments omitted",
+				modernEraVersion, owner.name, caller.name, ack),
+			Remediation: e.rule.Remediation, TargetURL: session.Endpoint, FingerprintKey: "subscription:cross-principal",
+		})
+	} else if callerUpdates != nil {
+		incomplete = fmt.Errorf("%w: no cross-principal update was observed in the bounded window",
 			attack.ErrInconclusive)
 	}
-	ack := "included the resource"
-	if !callerStream.granted {
-		ack = "omitted the resource"
+	if filterDenied || filterErr != nil || filterStream == nil {
+		incomplete = errors.Join(incomplete, fmt.Errorf("%w: the empty-filter subscription was rejected or lacked an acknowledgment",
+			attack.ErrInconclusive))
+	} else if <-filterUpdates {
+		findings = append(findings, attack.Finding{
+			RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "medium", Confidence: attack.RiskIndicator,
+			Title:       "MCP resource update reached an empty-filter subscription",
+			Description: "The server delivered a resource update on a stream that requested no notifications. The subscribed stream received the same update after an approved resource change.",
+			Evidence: fmt.Sprintf("wire: MCP %s\nprincipal: %s\nsubscribed stream: matching resource update\nempty-filter stream: matching resource update with its own subscription ID\nowner resource content: changed after approved tool call\nresource URI, content, and tool arguments omitted",
+				modernEraVersion, owner.name),
+			Remediation: "Deliver resource updates only to subscriptions that explicitly requested the resource URI.",
+			TargetURL:   session.Endpoint, FingerprintKey: "subscription:empty-filter",
+		})
+	} else {
+		incomplete = errors.Join(incomplete, fmt.Errorf("%w: the empty-filter stream returned no matching update in the bounded window",
+			attack.ErrInconclusive))
 	}
-	return []attack.Finding{{
-		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "medium", Confidence: attack.RiskIndicator,
-		Title:       "MCP resource update reached a principal denied resource read",
-		Description: fmt.Sprintf("%s was denied a read of %s's resource before and after an approved update, but received an update notification for that resource. Check whether subscription access is intended for principals without read access.", caller.name, owner.name),
-		Evidence: fmt.Sprintf("wire: MCP %s\nowner: %s\ncaller: %s\nowner resource content: changed after approved tool call\ncaller resource reads: denied before and after\nowner and caller: matching update notifications with their own subscription IDs\ncaller acknowledgment: %s\nresource URI, content, and tool arguments omitted",
-			modernEraVersion, owner.name, caller.name, ack),
-		Remediation: e.rule.Remediation, TargetURL: session.Endpoint,
-	}}, nil
+	return findings, incomplete
 }
 
 func subscriptionPrincipals(configured []attack.Principal, probe *attack.MCPSubscriptionProbe) (taskPrincipal, taskPrincipal, error) {
@@ -243,8 +297,14 @@ type subscriptionStream struct {
 
 func openSubscription(ctx context.Context, client *http.Client, session mcpSession,
 	principal taskPrincipal, id int, uri string) (*subscriptionStream, bool, error) {
+	return openSubscriptionFilter(ctx, client, session, principal, id,
+		map[string]interface{}{"resourceSubscriptions": []string{uri}}, uri)
+}
+
+func openSubscriptionFilter(ctx context.Context, client *http.Client, session mcpSession,
+	principal taskPrincipal, id int, filter map[string]interface{}, uri string) (*subscriptionStream, bool, error) {
 	headers, body := session.request(id, "subscriptions/listen", map[string]interface{}{
-		"notifications": map[string]interface{}{"resourceSubscriptions": []string{uri}},
+		"notifications": filter,
 	})
 	identity := map[string]string{}
 	attachPrincipal(identity, principal)
@@ -297,17 +357,23 @@ func openSubscription(ctx context.Context, client *http.Client, session mcpSessi
 		Method  string `json:"method"`
 		Params  struct {
 			Meta          map[string]json.RawMessage `json:"_meta"`
-			Notifications struct {
-				ResourceSubscriptions []string `json:"resourceSubscriptions"`
-			} `json:"notifications"`
+			Notifications map[string]json.RawMessage `json:"notifications"`
 		} `json:"params"`
 	}
 	if json.Unmarshal([]byte(event.Data), &frame) != nil || frame.JSONRPC != "2.0" ||
-		frame.Method != "notifications/subscriptions/acknowledged" || !subscriptionIDMatches(frame.Params.Meta, id) {
+		frame.Method != "notifications/subscriptions/acknowledged" || !subscriptionIDMatches(frame.Params.Meta, id) ||
+		frame.Params.Notifications == nil {
 		resp.Body.Close()
 		return nil, false, errors.New("subscription acknowledgment was missing or uncorrelated")
 	}
-	for _, acknowledged := range frame.Params.Notifications.ResourceSubscriptions {
+	var acknowledgedURIs []string
+	if raw := frame.Params.Notifications["resourceSubscriptions"]; len(raw) > 0 {
+		if json.Unmarshal(raw, &acknowledgedURIs) != nil {
+			resp.Body.Close()
+			return nil, false, errors.New("subscription acknowledgment has invalid resource subscriptions")
+		}
+	}
+	for _, acknowledged := range acknowledgedURIs {
 		if acknowledged == uri {
 			stream.granted = true
 		}

@@ -183,7 +183,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-task-access-001` | [MCP Tasks Extension Cross-Principal Access](#mcp-task-access-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-cache-scope-001` | [Public Cache Scope Across Principals](#mcp-cache-scope-001) | Medium | indicator | CWE-524 |
 | `mcp-extension-consistency-001` | [Extension Consistency](#mcp-extension-consistency-001) | Medium / Low | indicator | - |
-| `mcp-subscription-scope-001` | [Cross-Principal Resource Update](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
+| `mcp-subscription-scope-001` | [Resource Subscription Scope](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-events-poll-scope-001` | [Cross-Principal Event Poll](#mcp-events-poll-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-mrtr-state-001` | [Cross-Principal Request State Replay](#mcp-mrtr-state-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-response-crossover-001` | [Cross-Client Response Crossover](#mcp-response-crossover-001) | High | confirmed | CWE-362 |
@@ -700,7 +700,7 @@ event names, schemas, and cursor values stay out of findings.
 
 ### mcp-subscription-scope-001
 
-**Cross-Principal Resource Update** | Severity: Medium | indicator | CWE-863
+**Resource Subscription Scope** | Severity: Medium | indicator | CWE-863
 
 This modern MCP check is opt-in. Set `mcp_subscription_probe` in a config file
 with the target, two named principals, a disposable `resource_uri`, an exact
@@ -708,16 +708,19 @@ with the target, two named principals, a disposable `resource_uri`, an exact
 owner. It does not undo the update. The configured target cannot be overridden
 with `--target`.
 
-The owner must read the resource while the caller receives an explicit read
-denial. The rule opens both `subscriptions/listen` streams, checks their
-acknowledgments and subscription IDs, calls the tool, and requires changed owner
-content and an owner update event. A finding requires the caller to receive an
-update for the same URI while its read denial persists. The URI, content, and
-arguments stay out of the finding. A caller subscription refusal is **not
-tested** without a positive caller authentication control; missing or
-uncorrelated events are also **not tested** after a bounded wait. Delivered
-updates remain **indicators** because a deployment may grant
-subscription access separately from resource reads.
+The owner must read the resource and receive a matching update after the tool
+changes its content. The rule opens a second stream as the same principal with
+an empty `notifications` filter. A correlated resource update on that stream is
+a protocol indicator. Rejection, missing acknowledgments, and timeouts leave
+that check **not tested**.
+
+Separately, the rule compares the owner with a caller explicitly denied resource
+read. A finding requires that caller to receive the same update while its read
+denial persists. A caller subscription refusal is **not tested** without a
+positive caller authentication control. Both checks share one tool call and
+return independent outcomes. The URI, content, and arguments stay out of
+findings. Cross-principal delivery remains an **indicator** because a deployment
+may grant subscription access separately from resource reads.
 
 ---
 
