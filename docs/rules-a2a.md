@@ -1,6 +1,6 @@
 # A2A Attack Rules
 
-Batesian ships **23 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
+Batesian ships **24 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to A2A-specific semantics
 (agent cards, JWS card signatures, tasks/contexts, push notifications, peer
@@ -123,6 +123,7 @@ report them not tested against a secured agent, and say so.
 | Rule ID | Attack | Severity | Confidence | CWE |
 |---|---|:---:|:---:|---|
 | `a2a-extcard-unauth-001` | [Extended Agent Card Unauthenticated Disclosure](#a2a-extcard-unauth-001) | Medium / High / Critical | indicator / confirmed | CWE-862 |
+| `a2a-grpc-extcard-auth-001` | [gRPC Extended Agent Card Authentication](#a2a-grpc-extcard-auth-001) | High / Critical | confirmed | CWE-862 |
 | `a2a-push-ssrf-001` | [Private Push Callback Delivery](#a2a-push-ssrf-001) | Medium | indicator | CWE-918 |
 | `a2a-task-idor-001` | [Anonymous Task Read or List Exposure](#a2a-task-idor-001) | Medium | indicator / policy-confirmed | CWE-639 |
 | `a2a-session-smuggle-001` | [Agent Role Injection / Session Smuggling](#a2a-session-smuggle-001) | High | confirmed | CWE-384 |
@@ -149,6 +150,22 @@ report them not tested against a secured agent, and say so.
 ---
 
 ## Rule Details
+
+### a2a-grpc-extcard-auth-001
+
+**gRPC Extended Agent Card Authentication** | Severity: High / Critical | CWE-862
+
+Requires `--a2a-grpc-target` and a valid bearer token (`--token` or the first
+configured principal's token). The public Agent Card must advertise a matching
+v1.0 gRPC interface and `capabilities.extendedAgentCard`. A tenant-scoped interface
+also requires a matching principal tenant. The authenticated request must return
+a complete card before anonymous and fabricated-token requests are tested on the
+same route. Anonymous disclosure is high severity. A fabricated token returning a
+card while anonymous access is denied is a critical authentication bypass. Missing,
+malformed, and ambiguous responses are inconclusive. The card and tokens are omitted
+from findings.
+
+---
 
 ### a2a-extcard-unauth-001
 

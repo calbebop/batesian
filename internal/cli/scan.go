@@ -61,7 +61,7 @@ func init() {
 	scanCmd.Flags().Int("scan-budget", 0, "Overall rule execution budget in seconds (0 disables)")
 	scanCmd.Flags().Bool("skip-tls", false, "Skip TLS certificate verification")
 	scanCmd.Flags().String("proxy", "", "Route all requests through an intercepting proxy, e.g. 127.0.0.1:8080 (default: honor HTTPS_PROXY/HTTP_PROXY/NO_PROXY); usually paired with --skip-tls")
-	scanCmd.Flags().String("a2a-grpc-target", "", "Opt in to A2A gRPC task access at this card-advertised grpc:// loopback or grpcs:// host:port")
+	scanCmd.Flags().String("a2a-grpc-target", "", "Opt in to A2A gRPC checks at this card-advertised grpc:// loopback or grpcs:// host:port")
 	scanCmd.Flags().StringSlice("oauth-origin", nil, "Allow target-advertised OAuth endpoints on this exact additional origin (comma-separated)")
 	scanCmd.Flags().StringSlice("mcp-scope-tool", nil, "Allow calls to this tool and assert the limited principal lacks its required scope (comma-separated)")
 	scanCmd.Flags().StringSlice("mcp-invoke-tool", nil, "Allow traversal and task rules to call this exact MCP tool name (comma-separated)")

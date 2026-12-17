@@ -54,7 +54,7 @@ type Options struct {
 	// tool should not spring.
 	Proxy string
 
-	// A2AGRPCTarget is an explicit, card-matched gRPC endpoint for the opt-in task check.
+	// A2AGRPCTarget is an explicit, card-matched gRPC endpoint for opt-in A2A checks.
 	A2AGRPCTarget string
 
 	// A2ABatchProbe supplies a disposable owner task for a read-only batch check.

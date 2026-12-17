@@ -17,7 +17,8 @@ import (
 // JSON-RPC endpoint, across both the v1.0 and v0.3 card shapes.
 type a2aDiscoveryCard struct {
 	Capabilities struct {
-		Streaming bool `json:"streaming"`
+		Streaming         bool `json:"streaming"`
+		ExtendedAgentCard bool `json:"extendedAgentCard"`
 	} `json:"capabilities"`
 	// v1.0: each entry carries a protocolBinding ("JSONRPC" | "GRPC" | "HTTP+JSON").
 	SupportedInterfaces []a2aDiscoveryInterface `json:"supportedInterfaces"`
