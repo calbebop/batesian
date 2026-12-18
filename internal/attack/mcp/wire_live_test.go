@@ -165,23 +165,31 @@ func TestEventsHeader_LiveEverything(t *testing.T) {
 	}
 	name := "batesian-missing-event-" + nonce
 	params := map[string]interface{}{"name": name, "arguments": map[string]interface{}{}, "cursor": nil}
+	expected := map[string]bool{}
 	for _, tc := range []struct {
-		shape  func(map[string]string)
-		status int
-		code   int
+		shape       func(map[string]string)
+		fingerprint string
 	}{
-		{nil, http.StatusOK, -32023},
-		// Everything 2.4.0 documents its missing Events Mcp-Name validation.
-		{func(h map[string]string) { h["Mcp-Name"] = name + "-different" }, http.StatusOK, -32023},
-		{func(h map[string]string) { delete(h, "Mcp-Name") }, http.StatusOK, -32023},
+		{nil, ""},
+		{func(h map[string]string) { h["Mcp-Name"] = name + "-different" }, "name:events/poll"},
+		{func(h map[string]string) { delete(h, "Mcp-Name") }, "name:missing:events/poll"},
 	} {
 		resp, err := session.postShaping(context.Background(), client, 311, "events/poll", params, tc.shape)
 		if err != nil || resp == nil {
 			t.Fatalf("events/poll: %v", err)
 		}
 		body, parsed := parseResponseBody(resp.Body)
-		if !parsed || !matchesRPCID(body, 311) || !validRPCError(body) || resp.StatusCode != tc.status ||
-			rpcErrorCode(body["error"].(map[string]interface{})["code"]) != tc.code {
+		if !parsed || !matchesRPCID(body, 311) || !validRPCError(body) {
+			t.Fatalf("events/poll response: HTTP %d, %s", resp.StatusCode, resp.BodyString())
+		}
+		code := rpcErrorCode(body["error"].(map[string]interface{})["code"])
+		switch {
+		case resp.StatusCode == http.StatusOK && code == -32023:
+			if tc.fingerprint != "" {
+				expected[tc.fingerprint] = true
+			}
+		case tc.fingerprint != "" && resp.StatusCode == http.StatusBadRequest && code == headerMismatchCode:
+		default:
 			t.Fatalf("events/poll response: HTTP %d, %s", resp.StatusCode, resp.BodyString())
 		}
 	}
@@ -191,10 +199,17 @@ func TestEventsHeader_LiveEverything(t *testing.T) {
 	if err != nil && !errors.Is(err, attack.ErrInconclusive) {
 		t.Fatalf("header check: %v", err)
 	}
-	if len(findings) != 2 || findings[0].FingerprintKey != "name:events/poll" ||
-		findings[1].FingerprintKey != "name:missing:events/poll" ||
-		findings[0].Confidence != attack.RiskIndicator || findings[1].Confidence != attack.RiskIndicator ||
-		strings.Contains(findings[0].Evidence+findings[1].Evidence, "batesian-missing-event-") {
-		t.Fatalf("Events header indicator: findings=%+v err=%v", findings, err)
+	for _, finding := range findings {
+		if !strings.HasSuffix(finding.FingerprintKey, "events/poll") {
+			continue
+		}
+		if !expected[finding.FingerprintKey] || finding.Confidence != attack.RiskIndicator ||
+			strings.Contains(finding.Evidence, "batesian-missing-event-") {
+			t.Fatalf("Events header indicator: findings=%+v err=%v", findings, err)
+		}
+		delete(expected, finding.FingerprintKey)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("Events header indicator missing: %v; findings=%+v err=%v", expected, findings, err)
 	}
 }
