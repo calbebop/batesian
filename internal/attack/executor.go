@@ -76,6 +76,9 @@ type Options struct {
 
 	MCPEventsPollProbe *MCPEventsPollProbe
 
+	// MCPMRTRProbe scopes an opt-in read-only elicitation replay.
+	MCPMRTRProbe *MCPMRTRProbe
+
 	// MCPFilesystemSuffixProbe scopes the opt-in filesystem boundary check.
 	MCPFilesystemSuffixProbe *MCPFilesystemSuffixProbe
 
@@ -153,6 +156,16 @@ type MCPEventsPollProbe struct {
 	TriggerTool      string
 	TriggerArguments map[string]interface{}
 	PrivateMarker    string
+}
+
+type MCPMRTRProbe struct {
+	Owner         string
+	Caller        string
+	ResourceURI   string
+	RequestKey    string
+	ResponseField string
+	ResponseValue string
+	ExpectedText  string
 }
 
 // MCPFilesystemSuffixProbe names the operator's disposable allowed directory.
