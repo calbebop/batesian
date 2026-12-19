@@ -2,7 +2,7 @@
 
 This page records what the live compatibility gates and endpoint rules actually
 exercise. The advisory matrix was reviewed on 2026-11-27; the modern protocol
-sections were updated on 2026-12-08. A rule finding describes observed behavior
+sections were updated on 2026-12-19. A rule finding describes observed behavior
 on the scanned surface; it does not establish that a particular package or CVE
 is present.
 
@@ -11,6 +11,7 @@ is present.
 | Protocol | Reference target | CI exercise | Limit |
 |---|---|---|---|
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Current [A2A Python SDK 1.x](https://github.com/a2aproject/a2a-python/releases) | Card discovery; JSON-RPC `SendMessage`/`GetTask`; HTTP+JSON `message:send`/`tasks/{id}`; confirmed `a2a-session-smuggle-001` on JSON-RPC | The SDK target is not a secured deployment. The rule check is on JSON-RPC only. |
+| [A2A TCK 1.0.0.alpha3](https://github.com/a2aproject/a2a-tck/tree/5daf0144b4a4adbdefb62180739b13c5bd7d8196) | Pinned A2A Python SDK 1.4.1 fixture | Pinned Agent Card checks, HTTP+JSON `CORE-SEND-001`, and HTTP+JSON task lifecycle `CORE-GET-001` | This selected subset checks the fixture, not Batesian's security findings or full A2A conformance. JSON-RPC and the full task lifecycle remain outside the gate. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled mixed-binding tenant fixture | `a2a-multitenant-isolation-001` checks unscoped and matching scoped JSON-RPC and HTTP+JSON selections independently, including mixed cross-binding pairs, single scoped routes, and a card with all three standard bindings. | The fixture exercises the authorization oracle, not an official SDK deployment. Single scoped routes yield indicators without a reader own-route control; unmatched routes remain incomplete. |
 | [A2A 1.0.1 versioning](https://a2a-protocol.org/v1.0.1/specification/#36-versioning) | Dual-version JSON-RPC tenant fixture | `a2a-multitenant-isolation-001` attributes a version-specific breach only when a card advertises v1.0 and v0.3 at the same unscoped URL, the owner reads the marked task on both versions, v1.0 denies the other principal, and v0.3 grants that principal while denying anonymous access. | This is a task authorization comparison, not a general protocol downgrade or client fallback check. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, distinct tenant-route, mixed-route, single-route, and three-binding card controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial and marked later `SubscribeToTask` events when streaming is advertised. Single scoped routes support direct task reads only and yield indicators without a reader own-route control; unmatched routes remain incomplete. |
@@ -21,7 +22,7 @@ is present.
 | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Current [MCP TypeScript server SDK 2.x](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/packages/server) | `server/discover`, dual-era session opening, and a named tool call through Batesian's modern request headers on PRs and weekly | The fixture has no authentication or tenant policy; it checks protocol compatibility, not authorization findings. |
 | [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) | Both dual-era SDK targets and bundled fixtures | Legacy `initialize` and session opening, plus rule controls | No official SDK in every supported language is exercised. |
 | Go SDK [case-folding](https://github.com/modelcontextprotocol/go-sdk/security/advisories/GHSA-wvj2-96wp-fq3f) and [NUL-suffix](https://github.com/modelcontextprotocol/go-sdk/security/advisories/GHSA-q382-vc8q-7jhj) advisories | Pinned Go SDK v1.3.0, v1.4.0, and v1.4.1 Streamable HTTP handlers | `mcp-json-key-alias-001` reports the case-folded key on v1.3.0, the NUL-suffixed key on v1.4.0, and no finding on v1.4.1; no tools are invoked | This tests one legacy wire with JSON responses. It does not prove an intermediary policy bypass or cover every server deployment. |
-| [MCP conformance v0.1.16](https://github.com/modelcontextprotocol/conformance/tree/v0.1.16) | Current TypeScript SDK fixture | Pinned `server-initialize` and `tools-list` server scenarios on the dated HTTP wire | These two scenarios validate the fixture's protocol shape. They do not measure Batesian's security rules, the 2026-07-28 stateless wire, or full server conformance. |
+| [MCP conformance v0.2.0](https://github.com/modelcontextprotocol/conformance/releases/tag/v0.2.0) | Current TypeScript SDK fixture | Pinned `tools-list` on 2026-07-28 and `server-initialize`/`tools-list` on 2025-11-25 | These scenarios validate the fixture's protocol shape. They do not measure Batesian's security rules or full server conformance. The modern stateless scenario requires diagnostic tools absent from this fixture. |
 
 The 2024-11-05 HTTP+SSE transport is not covered. It uses a long-lived GET stream
 and a separate POST endpoint rather than the Streamable HTTP request path used by
@@ -32,11 +33,12 @@ version. These gates catch changes in the current implementations; the fixtures
 and Go tests pin expected protocol behavior when a dependency changes.
 
 The [A2A TCK](https://github.com/a2aproject/a2a-tck) targets agent servers.
-Its current [Python 3.15 requirement](https://github.com/a2aproject/a2a-tck/blob/104a7b4ae0d83f65c075e3793e322953a830eaba/pyproject.toml)
-exceeds this repository's Python 3.12 A2A compatibility job. That job runs a
-small SDK smoke fixture, not a TCK-capable agent with the task lifecycle and
-transport controls needed for a meaningful TCK subset. A dedicated, pinned SUT
-would be needed before adding Agent Card and task-operation TCK scenarios.
+Its current main branch requires Python 3.15; the pinned alpha tag supports this
+repository's Python 3.12 job. The pinned SDK fixture passes the selected card, send,
+and get checks. The full TCK suite is not a CI gate: its JSON-RPC requests fail
+against this SDK route, and some HTTP+JSON content type and error expectations
+differ from the current SDK responses. Broader conformance needs a dedicated
+agent fixture and a stable TCK release.
 
 ## A2A gRPC assessment
 

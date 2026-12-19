@@ -150,10 +150,15 @@ jobs:
             -v ./internal/attack/mcp/
 
           pushd "$RUNNER_TEMP"
-          npx --yes @modelcontextprotocol/conformance@0.1.16 server \
-            --url http://127.0.0.1:7798/mcp --scenario server-initialize
-          npx --yes @modelcontextprotocol/conformance@0.1.16 server \
-            --url http://127.0.0.1:7798/mcp --scenario tools-list
+          npx --yes @modelcontextprotocol/conformance@0.2.0 server \
+            --url http://127.0.0.1:7798/mcp --scenario tools-list \
+            --spec-version 2026-07-28
+          npx --yes @modelcontextprotocol/conformance@0.2.0 server \
+            --url http://127.0.0.1:7798/mcp --scenario server-initialize \
+            --spec-version 2025-11-25
+          npx --yes @modelcontextprotocol/conformance@0.2.0 server \
+            --url http://127.0.0.1:7798/mcp --scenario tools-list \
+            --spec-version 2025-11-25
           popd
         env:
           BATESIAN_LIVE_MCP_ENDPOINT: http://127.0.0.1:7798/mcp

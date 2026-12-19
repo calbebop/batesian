@@ -56,6 +56,28 @@ jobs:
         env:
           BATESIAN_BIN: ./batesian
 
+  a2a-tck:
+    name: A2A pinned TCK subset
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned A2A SDK
+        run: pip install "a2a-sdk[http-server]==1.4.1" uvicorn
+
+      - name: Check pinned A2A TCK subset
+        run: sh .github/scripts/validate_a2a_tck.sh
+
   a2a-secured-agent:
     name: A2A false-positive gate (secured agent)
     runs-on: ubuntu-latest
