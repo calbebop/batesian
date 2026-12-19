@@ -404,6 +404,52 @@ mcp_subscription_probe:
 	}
 }
 
+func TestLoad_MCPMRTRProbe(t *testing.T) {
+	const valid = `target: https://mcp.example.com
+principals:
+  - name: owner
+    token: owner-token
+  - name: caller
+    token: caller-token
+mcp_mrtr_probe:
+  owner: owner
+  caller: caller
+  resource_uri: resource://test/private
+  request_key: confirm
+  response_field: answer
+  response_value: approved-form-answer-9271
+  expected_text: private-owner-result-8421
+`
+	path := filepath.Join(t.TempDir(), "batesian.yaml")
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.MCPMRTRProbe == nil || cfg.MCPMRTRProbe.RequestKey != "confirm" {
+		t.Fatalf("probe=%+v err=%v", cfg.MCPMRTRProbe, err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"missing target", strings.Replace(valid, "target: https://mcp.example.com\n", "", 1)},
+		{"same principal", strings.Replace(valid, "  caller: caller\n", "  caller: owner\n", 1)},
+		{"relative URI", strings.Replace(valid, "resource://test/private", "private", 1)},
+		{"missing key", strings.Replace(valid, "  request_key: confirm\n", "", 1)},
+		{"short response", strings.Replace(valid, "approved-form-answer-9271", "short", 1)},
+		{"same oracle", strings.Replace(valid, "private-owner-result-8421", "approved-form-answer-9271", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.Load(path); err == nil || !strings.Contains(err.Error(), "mcp_mrtr_probe") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestLoad_MCPEventsPollProbe(t *testing.T) {
 	const valid = `target: https://mcp.example.com
 principals:

@@ -35,6 +35,9 @@ type mrtrReply struct {
 }
 
 func (e *MRTRStateExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+	if opts.MCPMRTRProbe != nil {
+		return e.executeInteractive(ctx, target, opts)
+	}
 	findings, firstErr := e.executeDirection(ctx, target, opts)
 	if len(findings) != 0 || len(opts.Principals) < 2 {
 		return findings, firstErr
@@ -176,7 +179,24 @@ func mrtrPrincipals(opts attack.Options) (taskPrincipal, taskPrincipal, error) {
 
 func mrtrPost(ctx context.Context, client *attack.HTTPClient, session mcpSession, p taskPrincipal,
 	id int, method string, params map[string]interface{}) mrtrReply {
+	return mrtrPostMode(ctx, client, session, p, id, method, params, false)
+}
+
+func mrtrPostInteractive(ctx context.Context, client *attack.HTTPClient, session mcpSession, p taskPrincipal,
+	id int, params map[string]interface{}) mrtrReply {
+	return mrtrPostMode(ctx, client, session, p, id, "resources/read", params, true)
+}
+
+func mrtrPostMode(ctx context.Context, client *attack.HTTPClient, session mcpSession, p taskPrincipal,
+	id int, method string, params map[string]interface{}, form bool) mrtrReply {
 	headers, body := session.request(id, method, params)
+	if form {
+		requestParams := body["params"].(map[string]interface{})
+		meta := requestParams["_meta"].(map[string]interface{})
+		meta[metaClientCapabilities] = map[string]interface{}{
+			"elicitation": map[string]interface{}{"form": map[string]interface{}{}},
+		}
+	}
 	identity := map[string]string{}
 	attachPrincipal(identity, p)
 	for key, value := range headers {

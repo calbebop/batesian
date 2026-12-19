@@ -77,6 +77,9 @@ type Config struct {
 	// MCPEventsPollProbe permits one event-producing call on a disposable fixture.
 	MCPEventsPollProbe *MCPEventsPollProbeConfig `yaml:"mcp_events_poll_probe"`
 
+	// MCPMRTRProbe answers one approved form on a private resource read.
+	MCPMRTRProbe *MCPMRTRProbeConfig `yaml:"mcp_mrtr_probe"`
+
 	// MCPFilesystemSuffixProbe tests a disposable filesystem boundary.
 	MCPFilesystemSuffixProbe *MCPFilesystemSuffixProbeConfig `yaml:"mcp_filesystem_suffix_probe"`
 
@@ -169,6 +172,16 @@ type MCPEventsPollProbeConfig struct {
 	TriggerTool      string                 `yaml:"trigger_tool"`
 	TriggerArguments map[string]interface{} `yaml:"trigger_arguments"`
 	PrivateMarker    string                 `yaml:"private_marker"`
+}
+
+type MCPMRTRProbeConfig struct {
+	Owner         string `yaml:"owner"`
+	Caller        string `yaml:"caller"`
+	ResourceURI   string `yaml:"resource_uri"`
+	RequestKey    string `yaml:"request_key"`
+	ResponseField string `yaml:"response_field"`
+	ResponseValue string `yaml:"response_value"`
+	ExpectedText  string `yaml:"expected_text"`
 }
 
 func containsExactString(value interface{}, marker string) bool {
@@ -384,6 +397,29 @@ func (c *Config) validate(path string) error {
 			containsExactString(probe.EventArguments, probe.PrivateMarker) ||
 			!containsExactString(probe.TriggerArguments, probe.PrivateMarker) {
 			return fmt.Errorf("config %s: mcp_events_poll_probe arguments must be JSON-compatible and the trigger must contain the exact marker", path)
+		}
+	}
+	if probe := c.MCPMRTRProbe; probe != nil {
+		if strings.TrimSpace(c.Target) == "" || probe.Owner == probe.Caller ||
+			!seen[probe.Owner] || !seen[probe.Caller] {
+			return fmt.Errorf("config %s: mcp_mrtr_probe requires a target and distinct configured principals", path)
+		}
+		uri, err := url.Parse(probe.ResourceURI)
+		if err != nil || uri.Scheme == "" || strings.TrimSpace(probe.ResourceURI) != probe.ResourceURI {
+			return fmt.Errorf("config %s: mcp_mrtr_probe requires an absolute resource_uri", path)
+		}
+		if probe.RequestKey == "" || probe.ResponseField == "" ||
+			len(probe.RequestKey) > 128 || len(probe.ResponseField) > 128 ||
+			strings.TrimSpace(probe.RequestKey) != probe.RequestKey ||
+			strings.TrimSpace(probe.ResponseField) != probe.ResponseField {
+			return fmt.Errorf("config %s: mcp_mrtr_probe requires bounded request_key and response_field", path)
+		}
+		if len(probe.ResponseValue) < 16 || len(probe.ResponseValue) > 256 ||
+			len(probe.ExpectedText) < 16 || len(probe.ExpectedText) > 256 ||
+			probe.ResponseValue == probe.ExpectedText ||
+			strings.TrimSpace(probe.ResponseValue) != probe.ResponseValue ||
+			strings.TrimSpace(probe.ExpectedText) != probe.ExpectedText {
+			return fmt.Errorf("config %s: mcp_mrtr_probe requires distinct 16-256 byte response_value and expected_text", path)
 		}
 	}
 	if probe := c.MCPFilesystemSuffixProbe; probe != nil {
@@ -609,6 +645,17 @@ func Example() string {
 #   trigger_arguments:
 #     value: batesian-private-0001
 #   private_marker: batesian-private-0001
+
+# Opt-in read-only MRTR form replay. Prepare an owner-only resource whose exact
+# text is expected_text. Use a disposable response_value for its one form field.
+# mcp_mrtr_probe:
+#   owner: tenant-a
+#   caller: tenant-b
+#   resource_uri: resource://test/private
+#   request_key: confirm
+#   response_field: answer
+#   response_value: batesian-form-answer-0001
+#   expected_text: batesian-owner-text-0001
 
 # Opt-in filesystem boundary probe. Use a disposable POSIX directory and
 # approve get_file_info with mcp_invoke_tools above. No file contents are read.

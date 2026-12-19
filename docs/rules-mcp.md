@@ -765,8 +765,20 @@ make state transferable. Set an exact `expected_denials` entry for
 handoff. A denied replay followed by a successful owner retry is a protected
 control for that direction. Missing state, input requests, unlisted resources,
 malformed results, changed denial, and unmatched content remain **not tested**.
-The rule does not mutate state, answer elicitation, or test arbitrary state
-tampering and expiry.
+With `mcp_mrtr_probe`, the rule instead tests one operator-approved
+`resources/read` elicitation flow. Configure a target-bound owner, caller,
+absolute resource URI, server-assigned request key, one string response field
+and value, and the exact private text the owner should receive. Batesian
+advertises form elicitation only for this probe. It answers only a single form
+request matching the configured key and string field. It requires a denied
+direct read, an owner retry that returns the exact private text, and a repeated
+direct denial before reporting a matching cross-principal retry. The response
+value should be disposable and must differ from the private text. The rule
+omits the URI, form value, state, and content from findings. A rejected replay
+is a protected result only when the owner retry confirms the private text.
+Incomplete forms, missing state, unexpected content, and failed controls are
+**not tested**. This mode does not invoke tools, answer sampling requests, or
+test arbitrary state tampering and expiry.
 
 ---
 
