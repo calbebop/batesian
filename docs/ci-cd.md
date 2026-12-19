@@ -4,7 +4,7 @@ Batesian outputs SARIF, consumed by SARIF tooling (DAST viewers, dashboards) and
 uploadable to GitHub Code Scanning. Note that Batesian findings are network
 targets, not files in the repository, so GitHub surfaces them as alerts without
 source-line annotations (it resolves SARIF locations as repository paths).
-The examples below pin v1.8.1, which includes JSON rule outcomes and SARIF
+The examples below pin v1.8.2, which includes JSON rule outcomes and SARIF
 invocation metadata. Update the pin after reviewing a newer release.
 
 SARIF alert messages include a short evidence excerpt. Full evidence and attack
@@ -56,7 +56,7 @@ jobs:
           go-version: '1.26.12'
 
       - name: Install Batesian
-        run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.1
+        run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.2
 
       - name: Run scan (SARIF output)
         run: |
@@ -316,7 +316,7 @@ batesian-scan:
   stage: test
   script:
     - apt-get update && apt-get install -y --no-install-recommends jq
-    - go install github.com/calbebop/batesian/cmd/batesian@v1.8.1
+    - go install github.com/calbebop/batesian/cmd/batesian@v1.8.2
     - batesian scan --no-config --target "$AGENT_TARGET_URL" --protocol a2a --rule-ids a2a-card-trust-001 --output json > batesian-results.json
     - |
       jq -e '
@@ -339,7 +339,7 @@ batesian-scan:
 ```groovy
 stage('Agent Security Scan') {
     steps {
-        sh 'go install github.com/calbebop/batesian/cmd/batesian@v1.8.1'
+        sh 'go install github.com/calbebop/batesian/cmd/batesian@v1.8.2'
         sh '''
             batesian scan \
               --no-config \

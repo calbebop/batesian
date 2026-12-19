@@ -297,7 +297,7 @@ Use `--scan-budget 300` to set an optional five-minute budget for rule execution
 
 ## CI integration
 
-The following workflow uses v1.8.1 coverage metadata to upload A2A findings
+The following workflow uses v1.8.2 coverage metadata to upload A2A findings
 and fail when its card check does not complete. The target must serve an Agent Card.
 
 ```yaml
@@ -318,7 +318,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.12'
-      - run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.1
+      - run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.2
       - name: Scan
         env:
           AGENT_TARGET_URL: ${{ vars.AGENT_TARGET_URL }}
