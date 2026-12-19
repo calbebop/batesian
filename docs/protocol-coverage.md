@@ -1,10 +1,9 @@
 # Protocol and advisory coverage
 
 This page records what the live compatibility gates and endpoint rules actually
-exercise. The advisory matrix was reviewed on 2026-11-27; the modern protocol
-sections were updated on 2026-12-19. A rule finding describes observed behavior
-on the scanned surface; it does not establish that a particular package or CVE
-is present.
+exercise. Last reviewed on 2026-12-19. A rule finding describes observed
+behavior on the scanned surface; it does not establish that a particular
+package or CVE is present.
 
 ## Protocol compatibility gates
 
@@ -95,6 +94,33 @@ revision uses `-32602`. Some SDKs also use `-32001` for a missing session.
 Batesian requires an explicit authorization message before treating either code
 as a denial.
 
+## MCP stdio assessment
+
+Batesian accepts HTTP targets; its MCP client sends HTTP requests. [Stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+instead launches a local server process and exchanges JSON-RPC over its standard
+input and output. MCP's HTTP authorization framework does not apply to stdio;
+local credentials normally come from the process environment. HTTP header,
+Origin, OAuth discovery, and HTTP session rules would not apply directly;
+tool and resource checks would need a transport adapter. A process is also
+not a task or conversation identity under the
+[2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic).
+
+If added, stdio should be an explicit local-process mode with an executable,
+argument array, working directory, and controlled environment. It must not
+invoke a shell implicitly or inherit credentials silently. Bound startup,
+responses, and output; keep stderr separate from protocol messages. On timeout,
+cancel in-flight requests, close stdin, then terminate the process tree if it
+does not exit. Cross-principal checks need
+operator-defined identities and a shared backing store, otherwise they remain
+not applicable. Report HTTP-only rules as not applicable rather than clean.
+
+Keep this separate from the HTTP scan path until fixtures cover modern
+`server/discover` and legacy `initialize` over stdio, process cleanup is tested
+on Windows and Linux, and each rule has a stdio applicability decision. The
+[MCP roadmap](https://blog.modelcontextprotocol.io/posts/mcp-roadmap/)
+also proposes HTTP-native messaging over stdio, which may change the transport
+implementation choice.
+
 ## Advisory-to-rule matrix
 
 The tables separate an **endpoint behavior** that a bounded scan may see
@@ -112,7 +138,7 @@ components through package inventory and their relevant control interfaces.
 
 ### A2A Java SDK
 
-As of 2026-11-04, the official Java SDK listed five published advisories. Its
+This matrix includes Java SDK advisories published through 2026-12-18. Its
 package version and authorization wiring are not exposed reliably by an Agent
 Card, so Batesian does not identify an affected Java release from endpoint
 behavior alone.
@@ -124,6 +150,21 @@ behavior alone.
 | [Client API-key redirect leak, GHSA-9rhm-2h4x-jwmx](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-9rhm-2h4x-jwmx) | A server can advertise a custom credential header and redirect, but the credential leak occurs in a Java client following that redirect. | No client-side test. Agent Card inspection does not establish how a client handles credentials. | Check the Java client version and redirect handling; releases through 1.2.0.Final are affected and 1.3.0.Final is patched. Use synthetic credentials in an isolated client test. |
 | [REST push credentials in logs, GHSA-x32g-jvvm-4725](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-x32g-jvvm-4725) | A malformed push-config request may return an error, but the alleged exposure is in server logs, not the response. | No log-side test. Batesian does not submit credentials to provoke a logging failure. | Check the installed `transport-rest` version and log handling; releases through 1.2.0.Final are affected and 1.3.0.Final is patched. Verify with synthetic values and authorized log access. |
 | [Android POST redirect leak, GHSA-4fpj-g9jf-9rgg](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-4fpj-g9jf-9rgg) | The leak occurs when the Android client follows a cross-authority redirect while sending a custom auth header. | No Android client-side test. | Check `http-client-android` independently: 1.3.0.Final and 1.3.1.Final are affected, and 1.3.2.Final is patched. Test redirects with synthetic credentials if needed. |
+| [JDK GET/DELETE redirect leak, GHSA-f72f-v52v-99g2](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-f72f-v52v-99g2) | A redirect-capable injected JDK client may forward custom API-key headers to another authority. The leak occurs in the client. | No client-side redirect test. | Upgrade the JDK HTTP client to 1.5.0.Final or later; review injected redirect policies. |
+| [Vert.x POST redirect leak, GHSA-w377-w7c6-c8hr](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-w377-w7c6-c8hr) | With redirect following enabled, the Vert.x client may forward authorization headers across authorities. | No client-side redirect test. | Upgrade the Vert.x HTTP client to 1.5.0.Final or later; keep cross-authority redirects disabled on older releases. |
+| [v0.3 internal error disclosure, GHSA-3g5f-p97g-v55r](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-3g5f-p97g-v55r) | An unexpected compat-0.3 server exception may expose its message. No general remote trigger is established. | No safe, reliable fault-injection oracle. An ordinary error response does not identify this advisory. | Upgrade deployed compat-0.3 server modules to 1.5.1.Final or later; inspect error handling with controlled backend faults. |
+| [Vert.x large-event stall, GHSA-hq8h-j5p7-hh96](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-hq8h-j5p7-hh96) | A large SSE event can stall an affected Vert.x client, not the scanned server. | No client-side stream test. | Upgrade `http-client-vertx` to 1.5.1.Final or later. |
+| [v0.3 client class initialization, GHSA-p5mj-xmjm-8c2v](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-p5mj-xmjm-8c2v) | A malicious v0.3 JSON-RPC error can name a class for initialization in the Java client. | No client-side deserialization test. | Upgrade compat-0.3 client modules to 1.5.1.Final or later; avoid untrusted v0.3 peers on older releases. |
+| [Cross-agent credential collision, GHSA-5v7g-8v7c-2wg5](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5v7g-8v7c-2wg5) | A malicious Agent Card can reuse another agent's security-scheme name, but the credential leak depends on a Java client's shared credential store. | No client-side credential test. Card inspection cannot establish store scoping. | Upgrade the Java client to 1.6.0.Final or later and bind stored credentials to the intended agent or origin. |
+| [Push SSRF via IPv6 encodings, GHSA-5vjf-r8q3-54vq](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5vjf-r8q3-54vq) | A push URL may encode a blocked IPv4 address in IPv6. A remote callback alone does not prove access to a protected destination. | `a2a-push-ssrf-001` observes controlled callback delivery, not this address-classification bypass. | Upgrade `server-common` to 1.6.0.Final or later and restrict push egress. |
+| [Push SSRF via 0.0.0.0/8, GHSA-c5mq-mqph-h2fp](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-c5mq-mqph-h2fp) | A push URL using a 0.0.0.0/8 address may reach a local service under certain network and scheme settings. | No probe targets private host addresses; the controlled callback rule does not establish this path. | Upgrade `server-common` to 1.6.0.Final or later and restrict push egress. |
+
+The [ListTasks enforcement follow-up](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-6697-wp3p-5xgv)
+is a defense-in-depth finding, not a demonstrated bypass under shipped defaults;
+the advisory lists 1.5.1.Final as patched. The
+[privileged workflow advisory](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5x2c-hmxq-xghm)
+concerns that repository's CI credentials, not an A2A endpoint. Neither has a
+sound remote scan oracle.
 
 ### MCP SDKs and reference servers
 
@@ -189,5 +230,5 @@ long-term telemetry from HTTP alone. `mcp-log-optin-001` tests protocol log
 notifications on the wire, not a server's log sink. The official
 [A2A Python](https://github.com/a2aproject/a2a-python/security/advisories)
 and [A2A JavaScript](https://github.com/a2aproject/a2a-js/security/advisories)
-repositories listed no published advisories at the review date; their endpoint
+repositories listed no published advisories on 2026-12-19; their endpoint
 misconfiguration checks remain in [the A2A rules](rules-a2a.md).
