@@ -28,6 +28,7 @@ type grpcTaskFixture struct {
 	a2asrv.RequestHandler
 	mu                        sync.Mutex
 	tasks                     map[a2a.TaskID]*a2a.Task
+	pushConfigs               map[a2a.TaskID]map[string]*a2a.PushConfig
 	updates                   map[a2a.TaskID]*grpcFixtureUpdate
 	mode                      string
 	scoped                    bool
@@ -107,7 +108,7 @@ func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) 
 	if !f.validTenant(req.Tenant, owner) {
 		return nil, a2a.ErrInvalidParams
 	}
-	publicTask := f.mode == "public" || strings.HasPrefix(f.mode, "reader-public") && owner == "B"
+	publicTask := f.mode == "public" || f.mode == "push-public" || strings.HasPrefix(f.mode, "reader-public") && owner == "B"
 	if who == "" && !publicTask {
 		return nil, a2a.ErrUnauthenticated
 	}
@@ -350,7 +351,8 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 	case "routed-missing-public":
 		behavior = "public"
 	}
-	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), updates: make(map[a2a.TaskID]*grpcFixtureUpdate), mode: behavior,
+	fixture := &grpcTaskFixture{tasks: make(map[a2a.TaskID]*a2a.Task), updates: make(map[a2a.TaskID]*grpcFixtureUpdate),
+		pushConfigs: make(map[a2a.TaskID]map[string]*a2a.PushConfig), mode: behavior,
 		scoped: strings.HasPrefix(mode, "scoped-"), routed: strings.HasPrefix(mode, "routed-")}
 	var serverOptions []grpc.ServerOption
 	if strings.HasPrefix(mode, "tls-") {
@@ -378,7 +380,7 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		if strings.HasPrefix(mode, "tls-") {
 			address = "https://" + listener.Addr().String()
 		}
-		if mode == "card-mismatch" {
+		if mode == "card-mismatch" || mode == "push-card-mismatch" {
 			address = "http://127.0.0.1:1"
 		}
 		if mode == "card-scheme-mismatch" {
@@ -435,7 +437,8 @@ func newGRPCTaskFixture(t *testing.T, mode string) (string, string, *grpcTaskFix
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"supportedInterfaces": interfaces,
-			"capabilities":        map[string]bool{"streaming": strings.HasPrefix(behavior, "subscribe-")},
+			"capabilities": map[string]bool{"streaming": strings.HasPrefix(behavior, "subscribe-"),
+				"pushNotifications": strings.HasPrefix(behavior, "push-") && behavior != "push-no-capability"},
 		})
 	}))
 	t.Cleanup(cardServer.Close)

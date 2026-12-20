@@ -1,0 +1,35 @@
+id: a2a-grpc-push-config-001
+info:
+  name: A2A gRPC Push Config Isolation
+  author: batesian
+  severity: high
+  description: |
+    Opt-in A2A v1.0 gRPC check for push-config access across two principals.
+    Requires a matching Agent Card interface, push-notification capability,
+    distinct credentials and tenant labels, and a disposable task per principal.
+    Both principals must read their own tasks; anonymous and cross-principal
+    reads of the owner's task must be denied. The rule creates a marked owner
+    callback, then checks cross-principal get, list, create, and delete calls.
+    Writes and deletes require owner readback before a finding is reported.
+    It removes scanner-created configs where the owner can confirm the callback.
+
+    Push-config grants can differ from task-read grants, so findings are
+    indicators unless an exact expected_denials policy confirms the boundary.
+    Callback delivery and tenant-scoped single-route interfaces are not tested.
+  references:
+    - https://a2a-protocol.org/v1.0.1/specification/#grpc-protocol-binding
+    - https://a2a-protocol.org/v1.0.1/specification/#131-data-access-and-authorization-scoping
+    - https://cwe.mitre.org/data/definitions/639.html
+  tags:
+    - a2a
+    - grpc
+    - push-notification
+    - authorization
+    - cwe-639
+attack:
+  protocol: a2a
+  type: a2a-grpc-push-config
+remediation: |
+  Confirm whether the second principal should manage the task's push configs.
+  If not, enforce the intended owner or tenant policy on every gRPC push-config
+  method. Keep callback URLs and tokens within their permitted audience.

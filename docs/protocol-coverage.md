@@ -1,7 +1,7 @@
 # Protocol and advisory coverage
 
 This page records what the live compatibility gates and endpoint rules actually
-exercise. Last reviewed on 2026-12-19. A rule finding describes observed
+exercise. Last reviewed on 2026-12-20. A rule finding describes observed
 behavior on the scanned surface; it does not establish that a particular
 package or CVE is present.
 
@@ -14,6 +14,7 @@ package or CVE is present.
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled mixed-binding tenant fixture | `a2a-multitenant-isolation-001` checks unscoped and matching scoped JSON-RPC and HTTP+JSON selections independently, including mixed cross-binding pairs, single scoped routes, and a card with all three standard bindings. | The fixture exercises the authorization oracle, not an official SDK deployment. Single scoped routes yield indicators without a reader own-route control; unmatched routes remain incomplete. |
 | [A2A 1.0.1 versioning](https://a2a-protocol.org/v1.0.1/specification/#36-versioning) | Dual-version JSON-RPC tenant fixture | `a2a-multitenant-isolation-001` attributes a version-specific breach only when a card advertises v1.0 and v0.3 at the same unscoped URL, the owner reads the marked task on both versions, v1.0 denies the other principal, and v0.3 grants that principal while denying anonymous access. | This is a task authorization comparison, not a general protocol downgrade or client fallback check. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, distinct tenant-route, mixed-route, single-route, and three-binding card controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial and marked later `SubscribeToTask` events when streaming is advertised. Single scoped routes support direct task reads only and yield indicators without a reader own-route control; unmatched routes remain incomplete. |
+| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned A2A Go SDK v2.9.0 gRPC handler | `a2a-grpc-push-config-001` against protected, vulnerable, public-task, unsupported, and scoped-route fixtures | Opt-in v1.0 create/get/list/delete of scanner-created callbacks, with owner readback and cleanup. Single scoped routes remain incomplete; callback delivery is not tested. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned A2A Go SDK v2.9.0 gRPC schema with protected and vulnerable fixtures | `a2a-grpc-extcard-auth-001` checks a complete authenticated `GetExtendedAgentCard` response before anonymous and fabricated-token reads on a matching advertised route | Requires an explicit gRPC target, bearer token, and `extendedAgentCard` capability. Unsupported operations and ambiguous responses remain inconclusive. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled vulnerable and bound push fixtures | JSON-RPC and HTTP+JSON subscription scope controls, including marked later events after an owner task update | These fixtures implement only the routes needed by the rule. |
 | [A2A 0.3.0](https://a2a-protocol.org/v0.3.0/specification/) | Bundled JSON-RPC fixtures and Go test servers | Legacy method names, card shapes, and security rule controls in Go tests | There is no current official 0.3 SDK target in CI. |
@@ -44,7 +45,7 @@ agent fixture and a stable TCK release.
 [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/#grpc-protocol-binding)
 defines gRPC using protobuf over HTTP/2. The
 [official TCK](https://github.com/a2aproject/a2a-tck#transports) tests gRPC,
-JSON-RPC, and HTTP+JSON conformance. Batesian's opt-in gRPC rule checks both
+JSON-RPC, and HTTP+JSON conformance. Batesian's opt-in gRPC rules check both
 directions of a v1.0 `SendMessage`/`GetTask` authorization boundary with the
 official Go SDK handler as its compatibility fixture. The configured endpoint
 must match a card-advertised address, and plaintext is limited to loopback.
@@ -52,9 +53,12 @@ The rule uses per-call deadlines, bounded list pages and responses, and samples
 the first event of an advertised task subscription and a marked later event
 after a confirmed owner update when the initial cross-principal event is unmarked.
 
-Other A2A rules still use JSON-RPC and HTTP+JSON. gRPC task access is not broad
-transport parity: v0.3, push, routes without a configured principal mapping,
-and path-based gRPC proxies remain untested.
+The separate push-config rule checks get, list, create, and delete against a
+disposable owner task after private-task controls. It checks each principal
+direction and attempts to remove scanner-created callbacks. The finding is an
+indicator unless an exact expected-denial policy applies. Callback delivery,
+v0.3 gRPC, routes without a configured principal mapping, and path-based gRPC
+proxies remain untested.
 The TCK validates protocol behavior but does not establish a security finding.
 A gRPC-only card must not make HTTP rules look clean when their bindings are
 unavailable.
