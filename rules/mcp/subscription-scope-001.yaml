@@ -1,14 +1,15 @@
 id: mcp-subscription-scope-001
 info:
-  name: MCP Cross-Principal Resource Update
+  name: MCP Resource Subscription Scope
   author: batesian
   severity: medium
   description: |
     Uses an operator-configured disposable resource and one exact update tool
-    call. A finding requires an owner read, an explicit caller read denial,
-    changed owner content, and correlated update notifications on both
-    subscription streams. A delivered update is an indicator because a server
-    may intentionally grant subscription access without resource-read access.
+    call. A cross-principal finding requires an explicit caller read denial and
+    correlated updates on both subscription streams. A filter finding requires
+    a resource update on a same-principal stream that requested no notifications.
+    Both checks require changed owner content and a matching subscribed update.
+    Delivered updates are indicators, not proof of data disclosure.
 
   references:
     - https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions
@@ -19,6 +20,7 @@ info:
     - mcp
     - authorization
     - subscription
+    - protocol
     - cwe-863
 
 attack:
@@ -29,3 +31,4 @@ remediation: |
   Authorize resource subscriptions and each delivered update for the requesting
   principal. If a principal may receive updates without read access, document
   that policy and avoid including sensitive resource identifiers in notifications.
+  Deliver each notification only to streams whose filter explicitly requested it.

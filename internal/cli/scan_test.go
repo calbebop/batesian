@@ -309,6 +309,37 @@ mcp_subscription_probe:
 	}
 }
 
+func TestScanMRTRProbeRejectsDifferentTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "batesian.yaml")
+	content := `target: https://mcp.example.com
+principals:
+  - name: owner
+    token: owner-token
+  - name: caller
+    token: caller-token
+mcp_mrtr_probe:
+  owner: owner
+  caller: caller
+  resource_uri: resource://test/private
+  request_key: confirm
+  response_field: answer
+  response_value: approved-form-answer-9271
+  expected_text: private-owner-result-8421
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if scanCmd.Flags().Lookup("target") == nil {
+		scanCmd.Flags().AddFlagSet(rootCmd.PersistentFlags())
+	}
+	setScanFlag(t, "config", path)
+	setScanFlag(t, "target", "https://other.example.com")
+	if err := runScan(scanCmd, nil); err == nil || !strings.Contains(err.Error(),
+		"mcp_mrtr_probe cannot be used with a different --target") {
+		t.Fatalf("error = %v, want MRTR probe target mismatch", err)
+	}
+}
+
 func TestScanCrossAudienceTokenRejectsDifferentTarget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "batesian.yaml")
 	content := "target: https://mcp.example.com/mcp\nmcp_cross_audience_token: ${OTHER_RESOURCE_TOKEN}\n"

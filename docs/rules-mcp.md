@@ -1,6 +1,6 @@
 # MCP Attack Rules
 
-Batesian ships **43 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+Batesian ships **44 rules** targeting the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to MCP-specific semantics
 (OAuth 2.1 authorization, DCR, audience binding, discovery-chain metadata-fetch
@@ -174,6 +174,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-oauth-resource-metadata-001` | [OAuth Protected Resource Metadata](#mcp-oauth-resource-metadata-001) | Medium | indicator | CWE-436 |
 | `mcp-token-replay-001` | [OAuth Token Signature and Audience Validation Bypass](#mcp-token-replay-001) | High / Critical | confirmed | CWE-294 |
 | `mcp-resources-unauth-001` | [Unauthenticated Resource Read](#mcp-resources-unauth-001) | Info / High | indicator | CWE-200 |
+| `mcp-resource-cursor-replay-001` | [Resource Cursor Replay Across Principals](#mcp-resource-cursor-replay-001) | Medium | confirmed | CWE-200 |
 | `mcp-prompt-unauth-001` | [Prompt Templates Without Authentication](#mcp-prompt-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
 | `mcp-tools-unauth-001` | [Tools Listed Without Authentication](#mcp-tools-unauth-001) | Info | indicator | - |
 | `mcp-completion-unauth-001` | [completion/complete Without Authentication](#mcp-completion-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
@@ -182,7 +183,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-task-access-001` | [MCP Tasks Extension Cross-Principal Access](#mcp-task-access-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-cache-scope-001` | [Public Cache Scope Across Principals](#mcp-cache-scope-001) | Medium | indicator | CWE-524 |
 | `mcp-extension-consistency-001` | [Extension Consistency](#mcp-extension-consistency-001) | Medium / Low | indicator | - |
-| `mcp-subscription-scope-001` | [Cross-Principal Resource Update](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
+| `mcp-subscription-scope-001` | [Resource Subscription Scope](#mcp-subscription-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-events-poll-scope-001` | [Cross-Principal Event Poll](#mcp-events-poll-scope-001) | Medium | indicator | CWE-863 |
 | `mcp-mrtr-state-001` | [Cross-Principal Request State Replay](#mcp-mrtr-state-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-response-crossover-001` | [Cross-Client Response Crossover](#mcp-response-crossover-001) | High | confirmed | CWE-362 |
@@ -392,6 +393,24 @@ bounded run is distinguishable from one that examined every resource.
 
 ---
 
+### mcp-resource-cursor-replay-001
+
+**Resource Cursor Replay Across Principals** | Severity: Medium | confirmed | CWE-200
+
+On the `2026-07-28` wire, this rule walks `resources/list` for two configured
+principals. It selects a resource on a later owner page that is absent from the
+reader's complete listing. The owner must read it successfully, while the reader
+and an anonymous caller must be denied direct reads. It repeats the owner's page
+and then sends its cursor with the reader's credentials. A **confirmed** finding
+requires the same resource metadata in the replay response. The rule checks
+both directions, up to four pages and four candidates per direction.
+
+Rejected cursors are clean for the tested candidate. An incomplete list, changed
+metadata, missing read controls, or a changed reader baseline remains **not
+tested**. Resource URIs, metadata, cursor values, and content stay out of findings.
+
+---
+
 ### mcp-prompt-unauth-001
 
 **Prompt Templates Without Authentication** | Severity: Medium / Info | indicator / policy-confirmed
@@ -427,8 +446,10 @@ modern discovery is denied, a modern-shaped direct list response can establish
 the wire instead. A modern server with no advertised tools is also checked by
 `tools/list`; a missing method produces no finding. An unknown name is not
 guaranteed harmless on a server under test. A protected list produces no finding.
-The rule records a verdict for each discovered wire. If pagination stops before
-the final page, the observed tools remain a finding and that wire is inconclusive.
+The rule records a verdict for each discovered wire. Its paginated inventory is
+capped at 4 MiB and 512 tools across ten pages per wire. If pagination or the
+budget stops the list, observed tools remain a finding and that wire is
+inconclusive.
 
 ---
 
@@ -679,7 +700,7 @@ event names, schemas, and cursor values stay out of findings.
 
 ### mcp-subscription-scope-001
 
-**Cross-Principal Resource Update** | Severity: Medium | indicator | CWE-863
+**Resource Subscription Scope** | Severity: Medium | indicator | CWE-863
 
 This modern MCP check is opt-in. Set `mcp_subscription_probe` in a config file
 with the target, two named principals, a disposable `resource_uri`, an exact
@@ -687,16 +708,19 @@ with the target, two named principals, a disposable `resource_uri`, an exact
 owner. It does not undo the update. The configured target cannot be overridden
 with `--target`.
 
-The owner must read the resource while the caller receives an explicit read
-denial. The rule opens both `subscriptions/listen` streams, checks their
-acknowledgments and subscription IDs, calls the tool, and requires changed owner
-content and an owner update event. A finding requires the caller to receive an
-update for the same URI while its read denial persists. The URI, content, and
-arguments stay out of the finding. A caller subscription refusal is **not
-tested** without a positive caller authentication control; missing or
-uncorrelated events are also **not tested** after a bounded wait. Delivered
-updates remain **indicators** because a deployment may grant
-subscription access separately from resource reads.
+The owner must read the resource and receive a matching update after the tool
+changes its content. The rule opens a second stream as the same principal with
+an empty `notifications` filter. A correlated resource update on that stream is
+a protocol indicator. Rejection, missing acknowledgments, and timeouts leave
+that check **not tested**.
+
+Separately, the rule compares the owner with a caller explicitly denied resource
+read. A finding requires that caller to receive the same update while its read
+denial persists. A caller subscription refusal is **not tested** without a
+positive caller authentication control. Both checks share one tool call and
+return independent outcomes. The URI, content, and arguments stay out of
+findings. Cross-principal delivery remains an **indicator** because a deployment
+may grant subscription access separately from resource reads.
 
 ---
 
@@ -741,8 +765,20 @@ make state transferable. Set an exact `expected_denials` entry for
 handoff. A denied replay followed by a successful owner retry is a protected
 control for that direction. Missing state, input requests, unlisted resources,
 malformed results, changed denial, and unmatched content remain **not tested**.
-The rule does not mutate state, answer elicitation, or test arbitrary state
-tampering and expiry.
+With `mcp_mrtr_probe`, the rule instead tests one operator-approved
+`resources/read` elicitation flow. Configure a target-bound owner, caller,
+absolute resource URI, server-assigned request key, one string response field
+and value, and the exact private text the owner should receive. Batesian
+advertises form elicitation only for this probe. It answers only a single form
+request matching the configured key and string field. It requires a denied
+direct read, an owner retry that returns the exact private text, and a repeated
+direct denial before reporting a matching cross-principal retry. The response
+value should be disposable and must differ from the private text. The rule
+omits the URI, form value, state, and content from findings. A rejected replay
+is a protected result only when the owner retry confirms the private text.
+Incomplete forms, missing state, unexpected content, and failed controls are
+**not tested**. This mode does not invoke tools, answer sampling requests, or
+test arbitrary state tampering and expiry.
 
 ---
 
@@ -1478,8 +1514,10 @@ tool is invoked:
    needed to detect slower changes across deployments.
 
 Both protocol wires are driven where a server serves them, since a manifest
-need not agree with itself across eras either. Each completed listing is
-inspected; findings shared by both are reported once.
+need not agree with itself across eras either. Each wire has a 4 MiB and 512
+tool budget shared by both reads, with ten pages per listing. Findings from
+examined pages remain when a limit stops a listing; coverage is inconclusive
+and drift is checked only when both listings complete.
 
 ---
 

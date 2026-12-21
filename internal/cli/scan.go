@@ -61,7 +61,7 @@ func init() {
 	scanCmd.Flags().Int("scan-budget", 0, "Overall rule execution budget in seconds (0 disables)")
 	scanCmd.Flags().Bool("skip-tls", false, "Skip TLS certificate verification")
 	scanCmd.Flags().String("proxy", "", "Route all requests through an intercepting proxy, e.g. 127.0.0.1:8080 (default: honor HTTPS_PROXY/HTTP_PROXY/NO_PROXY); usually paired with --skip-tls")
-	scanCmd.Flags().String("a2a-grpc-target", "", "Opt in to A2A gRPC task access at this card-advertised grpc:// loopback or grpcs:// host:port")
+	scanCmd.Flags().String("a2a-grpc-target", "", "Opt in to A2A gRPC checks at this card-advertised grpc:// loopback or grpcs:// host:port")
 	scanCmd.Flags().StringSlice("oauth-origin", nil, "Allow target-advertised OAuth endpoints on this exact additional origin (comma-separated)")
 	scanCmd.Flags().StringSlice("mcp-scope-tool", nil, "Allow calls to this tool and assert the limited principal lacks its required scope (comma-separated)")
 	scanCmd.Flags().StringSlice("mcp-invoke-tool", nil, "Allow traversal and task rules to call this exact MCP tool name (comma-separated)")
@@ -155,6 +155,9 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 	if cfg.MCPEventsPollProbe != nil && target != cfg.Target {
 		return errors.New("mcp_events_poll_probe cannot be used with a different --target")
 	}
+	if cfg.MCPMRTRProbe != nil && target != cfg.Target {
+		return errors.New("mcp_mrtr_probe cannot be used with a different --target")
+	}
 	if cfg.MCPFilesystemSuffixProbe != nil && target != cfg.Target {
 		return errors.New("mcp_filesystem_suffix_probe cannot be used with a different --target")
 	}
@@ -193,6 +196,11 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 	}
 	if cfg.MCPEventsPollProbe != nil {
 		redactor.addSecret(cfg.MCPEventsPollProbe.PrivateMarker)
+	}
+	if cfg.MCPMRTRProbe != nil {
+		redactor.addSecret(cfg.MCPMRTRProbe.ResponseValue)
+		redactor.addSecret(cfg.MCPMRTRProbe.ExpectedText)
+		redactor.addURL(cfg.MCPMRTRProbe.ResourceURI)
 	}
 	if token == "" {
 		token = firstNonEmpty(cfg.Token, os.Getenv("BATESIAN_TOKEN"))
@@ -327,6 +335,14 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 			TriggerArguments: p.TriggerArguments, PrivateMarker: p.PrivateMarker,
 		}
 	}
+	var mrtrProbe *attackpkg.MCPMRTRProbe
+	if p := cfg.MCPMRTRProbe; p != nil {
+		mrtrProbe = &attackpkg.MCPMRTRProbe{
+			Owner: p.Owner, Caller: p.Caller, ResourceURI: p.ResourceURI,
+			RequestKey: p.RequestKey, ResponseField: p.ResponseField,
+			ResponseValue: p.ResponseValue, ExpectedText: p.ExpectedText,
+		}
+	}
 	var filesystemSuffixProbe *attackpkg.MCPFilesystemSuffixProbe
 	if p := cfg.MCPFilesystemSuffixProbe; p != nil {
 		filesystemSuffixProbe = &attackpkg.MCPFilesystemSuffixProbe{AllowedDirectory: p.AllowedDirectory}
@@ -441,6 +457,7 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 		MCPInvokeTools:              mcpInvokeTools,
 		MCPSubscriptionProbe:        subscriptionProbe,
 		MCPEventsPollProbe:          eventsPollProbe,
+		MCPMRTRProbe:                mrtrProbe,
 		MCPFilesystemSuffixProbe:    filesystemSuffixProbe,
 		MCPFilesystemSymlinkProbe:   filesystemSymlinkProbe,
 		MCPFetchRobotsProbe:         fetchRobotsProbe,

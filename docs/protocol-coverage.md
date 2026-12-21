@@ -1,26 +1,28 @@
 # Protocol and advisory coverage
 
 This page records what the live compatibility gates and endpoint rules actually
-exercise. The advisory matrix was reviewed on 2026-11-27; the modern protocol
-sections were updated on 2026-12-08. A rule finding describes observed behavior
-on the scanned surface; it does not establish that a particular package or CVE
-is present.
+exercise. Last reviewed on 2026-12-20. A rule finding describes observed
+behavior on the scanned surface; it does not establish that a particular
+package or CVE is present.
 
 ## Protocol compatibility gates
 
 | Protocol | Reference target | CI exercise | Limit |
 |---|---|---|---|
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Current [A2A Python SDK 1.x](https://github.com/a2aproject/a2a-python/releases) | Card discovery; JSON-RPC `SendMessage`/`GetTask`; HTTP+JSON `message:send`/`tasks/{id}`; confirmed `a2a-session-smuggle-001` on JSON-RPC | The SDK target is not a secured deployment. The rule check is on JSON-RPC only. |
+| [A2A TCK 1.0.0.alpha3](https://github.com/a2aproject/a2a-tck/tree/5daf0144b4a4adbdefb62180739b13c5bd7d8196) | Pinned A2A Python SDK 1.4.1 fixture | Pinned Agent Card checks, HTTP+JSON `CORE-SEND-001`, and HTTP+JSON task lifecycle `CORE-GET-001` | This selected subset checks the fixture, not Batesian's security findings or full A2A conformance. JSON-RPC and the full task lifecycle remain outside the gate. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled mixed-binding tenant fixture | `a2a-multitenant-isolation-001` checks unscoped and matching scoped JSON-RPC and HTTP+JSON selections independently, including mixed cross-binding pairs, single scoped routes, and a card with all three standard bindings. | The fixture exercises the authorization oracle, not an official SDK deployment. Single scoped routes yield indicators without a reader own-route control; unmatched routes remain incomplete. |
 | [A2A 1.0.1 versioning](https://a2a-protocol.org/v1.0.1/specification/#36-versioning) | Dual-version JSON-RPC tenant fixture | `a2a-multitenant-isolation-001` attributes a version-specific breach only when a card advertises v1.0 and v0.3 at the same unscoped URL, the owner reads the marked task on both versions, v1.0 denies the other principal, and v0.3 grants that principal while denying anonymous access. | This is a task authorization comparison, not a general protocol downgrade or client fallback check. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned [A2A Go SDK v2.9.0](https://github.com/a2aproject/a2a-go/releases/tag/v2.9.0) gRPC handler | `a2a-grpc-task-access-001` against protected, asymmetric, vulnerable, public, malformed, distinct tenant-route, mixed-route, single-route, and three-binding card controls in Go tests | Opt-in v1.0 `SendMessage`/`GetTask`, bounded `ListTasks`, and initial and marked later `SubscribeToTask` events when streaming is advertised. Single scoped routes support direct task reads only and yield indicators without a reader own-route control; unmatched routes remain incomplete. |
+| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned A2A Go SDK v2.9.0 gRPC handler | `a2a-grpc-push-config-001` against protected, vulnerable, public-task, unsupported, and scoped-route fixtures | Opt-in v1.0 create/get/list/delete of scanner-created callbacks, with owner readback and cleanup. Single scoped routes remain incomplete; callback delivery is not tested. |
+| [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Pinned A2A Go SDK v2.9.0 gRPC schema with protected and vulnerable fixtures | `a2a-grpc-extcard-auth-001` checks a complete authenticated `GetExtendedAgentCard` response before anonymous and fabricated-token reads on a matching advertised route | Requires an explicit gRPC target, bearer token, and `extendedAgentCard` capability. Unsupported operations and ambiguous responses remain inconclusive. |
 | [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) | Bundled vulnerable and bound push fixtures | JSON-RPC and HTTP+JSON subscription scope controls, including marked later events after an owner task update | These fixtures implement only the routes needed by the rule. |
 | [A2A 0.3.0](https://a2a-protocol.org/v0.3.0/specification/) | Bundled JSON-RPC fixtures and Go test servers | Legacy method names, card shapes, and security rule controls in Go tests | There is no current official 0.3 SDK target in CI. |
 | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Current [MCP Python SDK 2.x](https://github.com/modelcontextprotocol/python-sdk/releases) | `server/discover`, initialization compatibility, session opening, and a clean two-principal cache-scope scan on PRs and weekly | The SDK server returns the same data to both test principals; the vulnerable cache-scope control is a Go fixture. |
 | [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) | Current [MCP TypeScript server SDK 2.x](https://github.com/modelcontextprotocol/typescript-sdk/tree/main/packages/server) | `server/discover`, dual-era session opening, and a named tool call through Batesian's modern request headers on PRs and weekly | The fixture has no authentication or tenant policy; it checks protocol compatibility, not authorization findings. |
 | [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) | Both dual-era SDK targets and bundled fixtures | Legacy `initialize` and session opening, plus rule controls | No official SDK in every supported language is exercised. |
 | Go SDK [case-folding](https://github.com/modelcontextprotocol/go-sdk/security/advisories/GHSA-wvj2-96wp-fq3f) and [NUL-suffix](https://github.com/modelcontextprotocol/go-sdk/security/advisories/GHSA-q382-vc8q-7jhj) advisories | Pinned Go SDK v1.3.0, v1.4.0, and v1.4.1 Streamable HTTP handlers | `mcp-json-key-alias-001` reports the case-folded key on v1.3.0, the NUL-suffixed key on v1.4.0, and no finding on v1.4.1; no tools are invoked | This tests one legacy wire with JSON responses. It does not prove an intermediary policy bypass or cover every server deployment. |
-| [MCP conformance v0.1.16](https://github.com/modelcontextprotocol/conformance/tree/v0.1.16) | Current TypeScript SDK fixture | Pinned `server-initialize` and `tools-list` server scenarios on the dated HTTP wire | These two scenarios validate the fixture's protocol shape. They do not measure Batesian's security rules, the 2026-07-28 stateless wire, or full server conformance. |
+| [MCP conformance v0.2.0](https://github.com/modelcontextprotocol/conformance/releases/tag/v0.2.0) | Current TypeScript SDK fixture | Pinned `tools-list` on 2026-07-28 and `server-initialize`/`tools-list` on 2025-11-25 | These scenarios validate the fixture's protocol shape. They do not measure Batesian's security rules or full server conformance. The modern stateless scenario requires diagnostic tools absent from this fixture. |
 
 The 2024-11-05 HTTP+SSE transport is not covered. It uses a long-lived GET stream
 and a separate POST endpoint rather than the Streamable HTTP request path used by
@@ -31,18 +33,19 @@ version. These gates catch changes in the current implementations; the fixtures
 and Go tests pin expected protocol behavior when a dependency changes.
 
 The [A2A TCK](https://github.com/a2aproject/a2a-tck) targets agent servers.
-Its current [Python 3.15 requirement](https://github.com/a2aproject/a2a-tck/blob/104a7b4ae0d83f65c075e3793e322953a830eaba/pyproject.toml)
-exceeds this repository's Python 3.12 A2A compatibility job. That job runs a
-small SDK smoke fixture, not a TCK-capable agent with the task lifecycle and
-transport controls needed for a meaningful TCK subset. A dedicated, pinned SUT
-would be needed before adding Agent Card and task-operation TCK scenarios.
+Its current main branch requires Python 3.15; the pinned alpha tag supports this
+repository's Python 3.12 job. The pinned SDK fixture passes the selected card, send,
+and get checks. The full TCK suite is not a CI gate: its JSON-RPC requests fail
+against this SDK route, and some HTTP+JSON content type and error expectations
+differ from the current SDK responses. Broader conformance needs a dedicated
+agent fixture and a stable TCK release.
 
 ## A2A gRPC assessment
 
 [A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/#grpc-protocol-binding)
 defines gRPC using protobuf over HTTP/2. The
 [official TCK](https://github.com/a2aproject/a2a-tck#transports) tests gRPC,
-JSON-RPC, and HTTP+JSON conformance. Batesian's opt-in gRPC rule checks both
+JSON-RPC, and HTTP+JSON conformance. Batesian's opt-in gRPC rules check both
 directions of a v1.0 `SendMessage`/`GetTask` authorization boundary with the
 official Go SDK handler as its compatibility fixture. The configured endpoint
 must match a card-advertised address, and plaintext is limited to loopback.
@@ -50,9 +53,12 @@ The rule uses per-call deadlines, bounded list pages and responses, and samples
 the first event of an advertised task subscription and a marked later event
 after a confirmed owner update when the initial cross-principal event is unmarked.
 
-Other A2A rules still use JSON-RPC and HTTP+JSON. gRPC task access is not broad
-transport parity: v0.3, push, routes without a configured principal mapping,
-and path-based gRPC proxies remain untested.
+The separate push-config rule checks get, list, create, and delete against a
+disposable owner task after private-task controls. It checks each principal
+direction and attempts to remove scanner-created callbacks. The finding is an
+indicator unless an exact expected-denial policy applies. Callback delivery,
+v0.3 gRPC, routes without a configured principal mapping, and path-based gRPC
+proxies remain untested.
 The TCK validates protocol behavior but does not establish a security finding.
 A gRPC-only card must not make HTTP rules look clean when their bindings are
 unavailable.
@@ -64,8 +70,8 @@ unavailable.
 | [Public cache scope](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching) | Compare stable result content and metadata for two principals on `server/discover`, up to three comparable list pages, and up to five shared resources sampled across three list pages per principal. | `mcp-cache-scope-001` reports different principal results with positive public TTL or a cache-scope change across list pages as indicators. Later list pages require a common cursor; the rule does not test client cache behavior. |
 | [MCP Skills](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills) and [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) | On the modern wire, compare `SKILL.md` and sampled supporting resources with their size and digest in refreshed Skills manifests; compare Apps tool UI references with resource reads. | `mcp-extension-consistency-001` requires stable repeated mismatches and reports capped or incomplete Skills walks as inconclusive. Skills is a beta extension, not core conformance. The rule does not load skills, execute tools, render Apps, or test host sandbox and approval behavior. |
 | [MCP Events](https://github.com/modelcontextprotocol/ext-events/blob/main/specification/beta/events/events.mdx) | Check advertised settings and bounded `events/list` descriptors. The header mismatch rule tests `Mcp-Name` on a nonexistent poll subject. With an operator-owned disposable event and trigger, `mcp-events-poll-scope-001` establishes two cursors before seeding an occurrence and compares exact private markers across principals. | The extension is beta. Listing checks do not validate entire JSON Schemas. The opt-in poll rule reports a matching cross-principal delivery as an indicator; empty or incomplete polls are inconclusive. Stream and webhook delivery are not tested. |
-| [Subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions) | With an operator-configured disposable resource and update tool, compare an explicit caller read denial against owner and caller update events, changed owner content, and correlated subscription IDs. | `mcp-subscription-scope-001` reports a delivered cross-principal update as an indicator. It does not run without the configured trigger, and an acknowledgment alone never proves a leak. |
-| [Multi round-trip state](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) | Compare a denied `resources/read` baseline with a retry using another principal's state, then verify content against an owner retry. | `mcp-mrtr-state-001` samples up to five resources across three list pages. It does not answer input requests or test arbitrary state tampering and expiry. A handoff is an indicator unless the operator declares an expected denial. |
+| [Subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions) | With an operator-configured disposable resource and one update tool call, compare an explicit caller read denial against owner and caller update events. Also open an empty-filter stream as the owner. Require changed owner content, a matching subscribed update, and correlated subscription IDs. | `mcp-subscription-scope-001` reports cross-principal delivery or delivery to an empty-filter stream as separate indicators. It does not run without the configured trigger. Rejection, missing controls, and timeout remain inconclusive. |
+| [Multi round-trip state](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) | Compare a denied `resources/read` baseline with a retry using another principal's state, then verify content against an owner retry. | `mcp-mrtr-state-001` samples up to five resources across three list pages by default. An opt-in probe answers one approved elicitation form on an owner-only resource. It does not test arbitrary state tampering or expiry. A handoff is an indicator unless the operator declares an expected denial. |
 | [Cross-client response isolation](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-jm63-cq47-j5jp) | Send concurrent resource reads from two isolated clients with colliding JSON-RPC IDs after stable and denied baseline controls. | `mcp-response-crossover-001` confirms only an observed cross-client response. It cannot identify an SDK version or rule out a timing-dependent race after bounded attempts. |
 
 ## MCP compatibility notes
@@ -92,6 +98,33 @@ revision uses `-32602`. Some SDKs also use `-32001` for a missing session.
 Batesian requires an explicit authorization message before treating either code
 as a denial.
 
+## MCP stdio assessment
+
+Batesian accepts HTTP targets; its MCP client sends HTTP requests. [Stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+instead launches a local server process and exchanges JSON-RPC over its standard
+input and output. MCP's HTTP authorization framework does not apply to stdio;
+local credentials normally come from the process environment. HTTP header,
+Origin, OAuth discovery, and HTTP session rules would not apply directly;
+tool and resource checks would need a transport adapter. A process is also
+not a task or conversation identity under the
+[2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic).
+
+If added, stdio should be an explicit local-process mode with an executable,
+argument array, working directory, and controlled environment. It must not
+invoke a shell implicitly or inherit credentials silently. Bound startup,
+responses, and output; keep stderr separate from protocol messages. On timeout,
+cancel in-flight requests, close stdin, then terminate the process tree if it
+does not exit. Cross-principal checks need
+operator-defined identities and a shared backing store, otherwise they remain
+not applicable. Report HTTP-only rules as not applicable rather than clean.
+
+Keep this separate from the HTTP scan path until fixtures cover modern
+`server/discover` and legacy `initialize` over stdio, process cleanup is tested
+on Windows and Linux, and each rule has a stdio applicability decision. The
+[MCP roadmap](https://blog.modelcontextprotocol.io/posts/mcp-roadmap/)
+also proposes HTTP-native messaging over stdio, which may change the transport
+implementation choice.
+
 ## Advisory-to-rule matrix
 
 The tables separate an **endpoint behavior** that a bounded scan may see
@@ -109,7 +142,7 @@ components through package inventory and their relevant control interfaces.
 
 ### A2A Java SDK
 
-As of 2026-11-04, the official Java SDK listed five published advisories. Its
+This matrix includes Java SDK advisories published through 2026-12-18. Its
 package version and authorization wiring are not exposed reliably by an Agent
 Card, so Batesian does not identify an affected Java release from endpoint
 behavior alone.
@@ -121,6 +154,21 @@ behavior alone.
 | [Client API-key redirect leak, GHSA-9rhm-2h4x-jwmx](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-9rhm-2h4x-jwmx) | A server can advertise a custom credential header and redirect, but the credential leak occurs in a Java client following that redirect. | No client-side test. Agent Card inspection does not establish how a client handles credentials. | Check the Java client version and redirect handling; releases through 1.2.0.Final are affected and 1.3.0.Final is patched. Use synthetic credentials in an isolated client test. |
 | [REST push credentials in logs, GHSA-x32g-jvvm-4725](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-x32g-jvvm-4725) | A malformed push-config request may return an error, but the alleged exposure is in server logs, not the response. | No log-side test. Batesian does not submit credentials to provoke a logging failure. | Check the installed `transport-rest` version and log handling; releases through 1.2.0.Final are affected and 1.3.0.Final is patched. Verify with synthetic values and authorized log access. |
 | [Android POST redirect leak, GHSA-4fpj-g9jf-9rgg](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-4fpj-g9jf-9rgg) | The leak occurs when the Android client follows a cross-authority redirect while sending a custom auth header. | No Android client-side test. | Check `http-client-android` independently: 1.3.0.Final and 1.3.1.Final are affected, and 1.3.2.Final is patched. Test redirects with synthetic credentials if needed. |
+| [JDK GET/DELETE redirect leak, GHSA-f72f-v52v-99g2](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-f72f-v52v-99g2) | A redirect-capable injected JDK client may forward custom API-key headers to another authority. The leak occurs in the client. | No client-side redirect test. | Upgrade the JDK HTTP client to 1.5.0.Final or later; review injected redirect policies. |
+| [Vert.x POST redirect leak, GHSA-w377-w7c6-c8hr](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-w377-w7c6-c8hr) | With redirect following enabled, the Vert.x client may forward authorization headers across authorities. | No client-side redirect test. | Upgrade the Vert.x HTTP client to 1.5.0.Final or later; keep cross-authority redirects disabled on older releases. |
+| [v0.3 internal error disclosure, GHSA-3g5f-p97g-v55r](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-3g5f-p97g-v55r) | An unexpected compat-0.3 server exception may expose its message. No general remote trigger is established. | No safe, reliable fault-injection oracle. An ordinary error response does not identify this advisory. | Upgrade deployed compat-0.3 server modules to 1.5.1.Final or later; inspect error handling with controlled backend faults. |
+| [Vert.x large-event stall, GHSA-hq8h-j5p7-hh96](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-hq8h-j5p7-hh96) | A large SSE event can stall an affected Vert.x client, not the scanned server. | No client-side stream test. | Upgrade `http-client-vertx` to 1.5.1.Final or later. |
+| [v0.3 client class initialization, GHSA-p5mj-xmjm-8c2v](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-p5mj-xmjm-8c2v) | A malicious v0.3 JSON-RPC error can name a class for initialization in the Java client. | No client-side deserialization test. | Upgrade compat-0.3 client modules to 1.5.1.Final or later; avoid untrusted v0.3 peers on older releases. |
+| [Cross-agent credential collision, GHSA-5v7g-8v7c-2wg5](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5v7g-8v7c-2wg5) | A malicious Agent Card can reuse another agent's security-scheme name, but the credential leak depends on a Java client's shared credential store. | No client-side credential test. Card inspection cannot establish store scoping. | Upgrade the Java client to 1.6.0.Final or later and bind stored credentials to the intended agent or origin. |
+| [Push SSRF via IPv6 encodings, GHSA-5vjf-r8q3-54vq](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5vjf-r8q3-54vq) | A push URL may encode a blocked IPv4 address in IPv6. A remote callback alone does not prove access to a protected destination. | `a2a-push-ssrf-001` observes controlled callback delivery, not this address-classification bypass. | Upgrade `server-common` to 1.6.0.Final or later and restrict push egress. |
+| [Push SSRF via 0.0.0.0/8, GHSA-c5mq-mqph-h2fp](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-c5mq-mqph-h2fp) | A push URL using a 0.0.0.0/8 address may reach a local service under certain network and scheme settings. | No probe targets private host addresses; the controlled callback rule does not establish this path. | Upgrade `server-common` to 1.6.0.Final or later and restrict push egress. |
+
+The [ListTasks enforcement follow-up](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-6697-wp3p-5xgv)
+is a defense-in-depth finding, not a demonstrated bypass under shipped defaults;
+the advisory lists 1.5.1.Final as patched. The
+[privileged workflow advisory](https://github.com/a2aproject/a2a-java/security/advisories/GHSA-5x2c-hmxq-xghm)
+concerns that repository's CI credentials, not an A2A endpoint. Neither has a
+sound remote scan oracle.
 
 ### MCP SDKs and reference servers
 
@@ -186,5 +234,5 @@ long-term telemetry from HTTP alone. `mcp-log-optin-001` tests protocol log
 notifications on the wire, not a server's log sink. The official
 [A2A Python](https://github.com/a2aproject/a2a-python/security/advisories)
 and [A2A JavaScript](https://github.com/a2aproject/a2a-js/security/advisories)
-repositories listed no published advisories at the review date; their endpoint
+repositories listed no published advisories on 2026-12-19; their endpoint
 misconfiguration checks remain in [the A2A rules](rules-a2a.md).

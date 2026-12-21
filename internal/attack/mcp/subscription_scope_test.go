@@ -28,6 +28,7 @@ type subscriptionFixture struct {
 type subscriptionSink struct {
 	principal string
 	id        int
+	requested bool
 	events    chan string
 }
 
@@ -72,7 +73,7 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "wrong resource", http.StatusBadRequest)
 			return
 		}
-		if principal == "caller-token" && f.mode != "no-denial" {
+		if principal == "caller-token" && f.mode != "no-denial" && f.mode != "filter-leak-no-denial" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -111,7 +112,7 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Lock()
 		f.triggers++
-		if f.mode != "no-change" && f.mode != "tool-error" {
+		if f.mode != "no-change" && f.mode != "tool-error" && f.mode != "filter-leak-no-change" {
 			f.content = "changed-content"
 		}
 		streams := append([]subscriptionSink(nil), f.streams...)
@@ -121,10 +122,18 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, stream := range streams {
-			if f.mode == "no-owner-event" && stream.principal == "owner-token" {
+			if (f.mode == "no-owner-event" || f.mode == "filter-leak-no-owner-event") &&
+				stream.principal == "owner-token" && stream.requested {
 				continue
 			}
-			if f.mode == "protected" && stream.principal == "caller-token" {
+			if (f.mode == "protected" || strings.HasPrefix(f.mode, "filter-") && f.mode != "filter-leak-cross") &&
+				stream.principal == "caller-token" {
+				continue
+			}
+			if !stream.requested && f.mode != "filter-leak" && f.mode != "filter-leak-cross" &&
+				f.mode != "filter-leak-no-denial" && f.mode != "filter-leak-caller-denied" &&
+				f.mode != "filter-leak-no-owner-event" && f.mode != "filter-leak-no-change" &&
+				f.mode != "filter-wrong-id" && f.mode != "filter-wrong-uri" {
 				continue
 			}
 			id := stream.id
@@ -133,6 +142,12 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 				id++
 			}
 			if stream.principal == "caller-token" && f.mode == "wrong-uri" {
+				uri = "resource://other"
+			}
+			if !stream.requested && f.mode == "filter-wrong-id" {
+				id++
+			}
+			if !stream.requested && f.mode == "filter-wrong-uri" {
 				uri = "resource://other"
 			}
 			frame, _ := json.Marshal(map[string]interface{}{
@@ -145,7 +160,7 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(map[string]interface{}{"resultType": "complete", "isError": false, "content": []interface{}{}})
 	case "subscriptions/listen":
-		if principal == "caller-token" && f.mode == "caller-denied" {
+		if principal == "caller-token" && (f.mode == "caller-denied" || f.mode == "filter-leak-caller-denied") {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -174,16 +189,27 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		requested, _ := request.Params["notifications"].(map[string]interface{})
 		uris, _ := requested["resourceSubscriptions"].([]interface{})
-		if len(uris) != 1 || uris[0] != subscriptionURI {
+		empty := len(requested) == 0
+		if requested == nil || !empty && (len(uris) != 1 || uris[0] != subscriptionURI) {
 			http.Error(w, "wrong subscription", http.StatusBadRequest)
 			return
 		}
-		ackURIs := []string{subscriptionURI}
+		if empty && f.mode == "filter-reject" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		ackURIs := []string{}
+		if !empty {
+			ackURIs = []string{subscriptionURI}
+		}
 		if principal == "caller-token" && f.mode == "ack-omitted" {
 			ackURIs = []string{}
 		}
 		ackID := request.ID
 		if principal == "caller-token" && f.mode == "wrong-ack-id" {
+			ackID++
+		}
+		if empty && f.mode == "filter-bad-ack" {
 			ackID++
 		}
 		ack, _ := json.Marshal(map[string]interface{}{
@@ -195,7 +221,7 @@ func (f *subscriptionFixture) serve(w http.ResponseWriter, r *http.Request) {
 		})
 		events := make(chan string, 2)
 		f.mu.Lock()
-		f.streams = append(f.streams, subscriptionSink{principal: principal, id: request.ID, events: events})
+		f.streams = append(f.streams, subscriptionSink{principal: principal, id: request.ID, requested: !empty, events: events})
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "data: %s\n\n", ack)
@@ -239,7 +265,8 @@ func TestSubscriptionScope_Observed(t *testing.T) {
 	for _, mode := range []string{"vulnerable", "ack-omitted", "tool-paged"} {
 		t.Run(mode, func(t *testing.T) {
 			findings, fixture, err := runSubscriptionFixture(t, mode)
-			if err != nil || len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator {
+			if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 ||
+				findings[0].Confidence != attack.RiskIndicator || findings[0].FingerprintKey != "subscription:cross-principal" {
 				t.Fatalf("findings=%+v err=%v", findings, err)
 			}
 			encoded, _ := json.Marshal(findings)
@@ -263,13 +290,13 @@ func TestSubscriptionScope_ProtectedAndIncomplete(t *testing.T) {
 		incomplete bool
 		triggers   int
 	}{
-		{"caller-denied", true, 0},
-		{"caller-rpc-denied", true, 0},
-		{"caller-sse-denied", true, 0},
-		{"caller-generic-error", true, 0},
+		{"caller-denied", true, 1},
+		{"caller-rpc-denied", true, 1},
+		{"caller-sse-denied", true, 1},
+		{"caller-generic-error", true, 1},
 		{"protected", true, 1},
 		{"no-capability", true, 0},
-		{"no-denial", true, 0},
+		{"no-denial", true, 1},
 		{"wrong-content-uri", true, 0},
 		{"tool-missing", true, 0},
 		{"no-owner-event", true, 1},
@@ -277,7 +304,7 @@ func TestSubscriptionScope_ProtectedAndIncomplete(t *testing.T) {
 		{"tool-error", true, 1},
 		{"wrong-id", true, 1},
 		{"wrong-uri", true, 1},
-		{"wrong-ack-id", true, 0},
+		{"wrong-ack-id", true, 1},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			findings, fixture, err := runSubscriptionFixture(t, tc.mode)
@@ -288,6 +315,55 @@ func TestSubscriptionScope_ProtectedAndIncomplete(t *testing.T) {
 			defer fixture.mu.Unlock()
 			if fixture.triggers != tc.triggers {
 				t.Fatalf("update tool called %d times", fixture.triggers)
+			}
+		})
+	}
+}
+
+func TestSubscriptionScope_EmptyFilter(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		findings int
+		complete bool
+		triggers int
+	}{
+		{"filter-leak", 1, false, 1},
+		{"filter-leak-cross", 2, true, 1},
+		{"filter-leak-no-denial", 1, false, 1},
+		{"filter-leak-caller-denied", 1, false, 1},
+		{"filter-leak-no-owner-event", 0, false, 1},
+		{"filter-leak-no-change", 0, false, 1},
+		{"filter-wrong-id", 0, false, 1},
+		{"filter-wrong-uri", 0, false, 1},
+		{"filter-reject", 0, false, 1},
+		{"filter-bad-ack", 0, false, 1},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			findings, fixture, err := runSubscriptionFixture(t, tc.mode)
+			if len(findings) != tc.findings || (err == nil) != tc.complete ||
+				err != nil && !errors.Is(err, attack.ErrInconclusive) {
+				t.Fatalf("findings=%+v err=%v", findings, err)
+			}
+			fixture.mu.Lock()
+			calls := fixture.triggers
+			fixture.mu.Unlock()
+			if calls != tc.triggers {
+				t.Fatalf("update tool called %d times, want %d", calls, tc.triggers)
+			}
+			foundFilter := false
+			for _, finding := range findings {
+				if finding.FingerprintKey == "subscription:empty-filter" {
+					foundFilter = true
+				}
+				encoded, _ := json.Marshal(finding)
+				for _, secret := range []string{subscriptionURI, "updated-secret", "owner-token", "caller-token", "changed-content"} {
+					if strings.Contains(string(encoded), secret) {
+						t.Fatalf("finding disclosed resource or credential: %s", encoded)
+					}
+				}
+			}
+			if foundFilter != (tc.findings > 0) {
+				t.Fatalf("filter finding present = %v, want %v", foundFilter, tc.findings > 0)
 			}
 		})
 	}

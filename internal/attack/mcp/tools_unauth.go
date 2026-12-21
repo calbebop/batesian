@@ -38,6 +38,12 @@ func (e *ToolsUnauthExecutor) Execute(ctx context.Context, target string, opts a
 // determined is false when the wire returned no usable verdict.
 func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession,
 	state *attack.BindingState) (findings []attack.Finding, determined bool) {
+	budget := defaultToolInventoryBudget()
+	return e.probeSessionBudget(ctx, client, session, state, &budget)
+}
+
+func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient, session mcpSession,
+	state *attack.BindingState, budget *toolInventoryBudget) (findings []attack.Finding, determined bool) {
 	notApplicable := false
 	defer func() {
 		outcome := attack.BindingOutcome{
@@ -60,11 +66,14 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 	}
 
 	// Request tools/list without a bearer token.
-	listResp, err := session.post(ctx, client, 3, "tools/list", nil)
+	listResp, err := boundedToolListPost(ctx, client, session, 3, nil, nil, budget)
 	verdict, listBody := classifyProbe(listResp, err, 3)
 	if verdict != probeAnswered {
 		return nil, listResp != nil && err == nil &&
 			(listResp.StatusCode == http.StatusUnauthorized || listResp.StatusCode == http.StatusForbidden)
+	}
+	if !budget.addBody(len(listResp.Body)) {
+		return nil, false
 	}
 
 	if errObj, ok := listBody["error"].(map[string]interface{}); ok {
@@ -88,18 +97,24 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 	if !ok {
 		return nil, false
 	}
+	taken := budget.takeItems(len(toolsRaw))
+	capped := taken < len(toolsRaw)
+	toolsRaw = toolsRaw[:taken]
 	cursor, more, validCursor := toolsListCursor(result)
-	complete := validCursor && !more
+	complete := validCursor && !more && !capped
 	seen := map[string]bool{}
-	for page := 1; page < 10 && more; page++ {
+	for page := 1; page < 10 && more && !capped; page++ {
 		if seen[cursor] {
 			break
 		}
 		seen[cursor] = true
-		pageResp, pageErr := session.post(ctx, client, 3+page, "tools/list",
-			map[string]interface{}{"cursor": cursor})
+		pageResp, pageErr := boundedToolListPost(ctx, client, session, 3+page,
+			map[string]interface{}{"cursor": cursor}, nil, budget)
 		pageVerdict, pageBody := classifyProbe(pageResp, pageErr, 3+page)
 		if pageVerdict != probeAnswered {
+			break
+		}
+		if !budget.addBody(len(pageResp.Body)) {
 			break
 		}
 		if _, hasErr := pageBody["error"]; hasErr {
@@ -113,7 +128,11 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 		if !ok {
 			break
 		}
-		toolsRaw = append(toolsRaw, pageTools...)
+		taken = budget.takeItems(len(pageTools))
+		toolsRaw = append(toolsRaw, pageTools[:taken]...)
+		if taken < len(pageTools) {
+			break
+		}
 		cursor, more, validCursor = toolsListCursor(pageResult)
 		if !validCursor {
 			break
@@ -140,7 +159,7 @@ func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.H
 	}
 	evidence := fmt.Sprintf("HTTP %d from %s\ntools listed: %d (names omitted)", listResp.StatusCode, session.Endpoint, validTools)
 	if !complete {
-		evidence += "\nlisting incomplete: pagination stopped before the final page"
+		evidence += "\nlisting incomplete: stopped before the final page"
 	}
 
 	findings = []attack.Finding{{

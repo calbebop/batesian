@@ -54,7 +54,7 @@ type Options struct {
 	// tool should not spring.
 	Proxy string
 
-	// A2AGRPCTarget is an explicit, card-matched gRPC endpoint for the opt-in task check.
+	// A2AGRPCTarget is an explicit, card-matched gRPC endpoint for opt-in A2A checks.
 	A2AGRPCTarget string
 
 	// A2ABatchProbe supplies a disposable owner task for a read-only batch check.
@@ -75,6 +75,9 @@ type Options struct {
 	MCPSubscriptionProbe *MCPSubscriptionProbe
 
 	MCPEventsPollProbe *MCPEventsPollProbe
+
+	// MCPMRTRProbe scopes an opt-in read-only elicitation replay.
+	MCPMRTRProbe *MCPMRTRProbe
 
 	// MCPFilesystemSuffixProbe scopes the opt-in filesystem boundary check.
 	MCPFilesystemSuffixProbe *MCPFilesystemSuffixProbe
@@ -153,6 +156,16 @@ type MCPEventsPollProbe struct {
 	TriggerTool      string
 	TriggerArguments map[string]interface{}
 	PrivateMarker    string
+}
+
+type MCPMRTRProbe struct {
+	Owner         string
+	Caller        string
+	ResourceURI   string
+	RequestKey    string
+	ResponseField string
+	ResponseValue string
+	ExpectedText  string
 }
 
 // MCPFilesystemSuffixProbe names the operator's disposable allowed directory.

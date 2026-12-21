@@ -20,7 +20,7 @@ The recording uses a deliberately vulnerable local fixture. Recreate it with `./
 
 ## Highlights
 
-- **66 bundled rules:** 23 A2A and 43 MCP checks focused on protocol-specific weaknesses.
+- **69 bundled rules:** 25 A2A and 44 MCP checks focused on protocol-specific weaknesses.
 - **Active verification:** rules evaluate live responses, state transitions, and out-of-band callbacks instead of relying on banners or static heuristics.
 - **Evidence-aware results:** confirmed behavior is separated from indicators that require manual validation.
 - **Honest coverage:** skipped, unsupported, and errored rules remain visible instead of being reported as clean.
@@ -87,7 +87,7 @@ batesian scan --target https://agent.example.com \
 
 ## Coverage
 
-The bundled catalogs contain [23 A2A rules](docs/rules-a2a.md) and [43 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
+The bundled catalogs contain [25 A2A rules](docs/rules-a2a.md) and [44 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
 
 | Area | Examples |
 | --- | --- |
@@ -251,10 +251,12 @@ access subcheck may still be reported when another subcheck is incomplete.
 
 ## Safe operation
 
-The opt-in A2A gRPC rule tests task access using two configured principals. Set
+The opt-in A2A gRPC rules test task access and push-config isolation using two
+configured principals, plus extended-card authentication using a valid bearer token. Set
 `--a2a-grpc-target grpcs://host:port` to the card-advertised address, or add
 `a2a_grpc_target` beside `target` in the config. Plaintext `grpc://` is limited
-to loopback. Other A2A rules use JSON-RPC or HTTP+JSON; see the
+to loopback. The push-config probe creates disposable tasks and callbacks.
+Other A2A rules use JSON-RPC or HTTP+JSON; see the
 [binding assessment](docs/protocol-coverage.md#a2a-grpc-assessment) for limits.
 
 - `--dry-run` records a redacted request plan and sends no network traffic. Header values, URL userinfo and queries, and request body values are hidden; hosts and paths remain visible. Requests that depend on live responses, acquired tokens, or callbacks cannot be expanded fully until a real scan.
@@ -267,8 +269,9 @@ to loopback. Other A2A rules use JSON-RPC or HTTP+JSON; see the
 - Traversal and task rules require `--mcp-invoke-tool NAME` before calling a real MCP tool. Review the tool yourself; server-supplied read-only annotations are only hints.
 - The [filesystem suffix check](docs/rules-mcp.md#mcp-filesystem-suffix-001) requires a target-bound `mcp_filesystem_suffix_probe` with a disposable allowed directory and explicit approval of `get_file_info`. It requests metadata for missing paths only.
 - The [filesystem symlink check](docs/rules-mcp.md#mcp-filesystem-symlink-001) requires a target-bound `mcp_filesystem_symlink_probe` with an operator-prepared link and outside file. It calls only approved metadata tools and never reads file contents.
-- The [MCP subscription check](docs/rules-mcp.md#mcp-subscription-scope-001) runs only with a target-bound `mcp_subscription_probe` in the config. It calls the specified update tool once, so use a disposable resource and arguments.
+- The [MCP subscription check](docs/rules-mcp.md#mcp-subscription-scope-001) compares cross-principal delivery and an empty notification filter. It requires a target-bound `mcp_subscription_probe` and calls the specified update tool once, so use a disposable resource and arguments.
 - The [MCP Events poll check](docs/rules-mcp.md#mcp-events-poll-scope-001) requires a target-bound `mcp_events_poll_probe`, two principals, and a disposable event. It calls the exact configured trigger once.
+- The [MCP MRTR check](docs/rules-mcp.md#mcp-mrtr-state-001) can answer one approved form during a private `resources/read` flow with a target-bound `mcp_mrtr_probe`. It requires two principals and an exact owner result.
 - The [Fetch robots check](docs/rules-mcp.md#mcp-fetch-robots-001) requires a target-bound `mcp_fetch_robots_probe`, an owned canary origin, and explicit approval of the read-only `fetch` tool.
 - The [Fetch redirect check](docs/rules-mcp.md#mcp-fetch-robots-redirect-001) uses a separate target-bound canary to test whether `fetch` checks robots policy after a same-origin redirect.
 - The [MCP cross-audience check](docs/rules-mcp.md#mcp-oauth-audience-002) needs a working target JWT and a target-bound `mcp_cross_audience_token` issued for another resource. It uses read-only requests and reports accepted other-resource tokens as indicators.
@@ -295,7 +298,7 @@ Use `--scan-budget 300` to set an optional five-minute budget for rule execution
 
 ## CI integration
 
-The following workflow uses v1.8.1 coverage metadata to upload A2A findings
+The following workflow uses v1.8.2 coverage metadata to upload A2A findings
 and fail when its card check does not complete. The target must serve an Agent Card.
 
 ```yaml
@@ -316,7 +319,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.12'
-      - run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.1
+      - run: go install github.com/calbebop/batesian/cmd/batesian@v1.8.2
       - name: Scan
         env:
           AGENT_TARGET_URL: ${{ vars.AGENT_TARGET_URL }}
