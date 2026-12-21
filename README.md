@@ -20,7 +20,7 @@ The recording uses a deliberately vulnerable local fixture. Recreate it with `./
 
 ## Highlights
 
-- **68 bundled rules:** 24 A2A and 44 MCP checks focused on protocol-specific weaknesses.
+- **69 bundled rules:** 25 A2A and 44 MCP checks focused on protocol-specific weaknesses.
 - **Active verification:** rules evaluate live responses, state transitions, and out-of-band callbacks instead of relying on banners or static heuristics.
 - **Evidence-aware results:** confirmed behavior is separated from indicators that require manual validation.
 - **Honest coverage:** skipped, unsupported, and errored rules remain visible instead of being reported as clean.
@@ -87,7 +87,7 @@ batesian scan --target https://agent.example.com \
 
 ## Coverage
 
-The bundled catalogs contain [24 A2A rules](docs/rules-a2a.md) and [44 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
+The bundled catalogs contain [25 A2A rules](docs/rules-a2a.md) and [44 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
 
 | Area | Examples |
 | --- | --- |
@@ -251,11 +251,12 @@ access subcheck may still be reported when another subcheck is incomplete.
 
 ## Safe operation
 
-The opt-in A2A gRPC rules test task access using two configured principals and
-extended-card authentication using a valid bearer token. Set
+The opt-in A2A gRPC rules test task access and push-config isolation using two
+configured principals, plus extended-card authentication using a valid bearer token. Set
 `--a2a-grpc-target grpcs://host:port` to the card-advertised address, or add
 `a2a_grpc_target` beside `target` in the config. Plaintext `grpc://` is limited
-to loopback. Other A2A rules use JSON-RPC or HTTP+JSON; see the
+to loopback. The push-config probe creates disposable tasks and callbacks.
+Other A2A rules use JSON-RPC or HTTP+JSON; see the
 [binding assessment](docs/protocol-coverage.md#a2a-grpc-assessment) for limits.
 
 - `--dry-run` records a redacted request plan and sends no network traffic. Header values, URL userinfo and queries, and request body values are hidden; hosts and paths remain visible. Requests that depend on live responses, acquired tokens, or callbacks cannot be expanded fully until a real scan.

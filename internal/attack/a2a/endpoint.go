@@ -19,6 +19,7 @@ type a2aDiscoveryCard struct {
 	Capabilities struct {
 		Streaming         bool `json:"streaming"`
 		ExtendedAgentCard bool `json:"extendedAgentCard"`
+		PushNotifications bool `json:"pushNotifications"`
 	} `json:"capabilities"`
 	// v1.0: each entry carries a protocolBinding ("JSONRPC" | "GRPC" | "HTTP+JSON").
 	SupportedInterfaces []a2aDiscoveryInterface `json:"supportedInterfaces"`
