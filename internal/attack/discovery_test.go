@@ -18,15 +18,21 @@ func TestDiscoveryCacheRoundTrip(t *testing.T) {
 	if ep, _ = c.LegacyEndpoint("http://x"); ep != "http://x/api" {
 		t.Fatalf("want updated endpoint, got %q", ep)
 	}
+	c.ForgetLegacy("http://x", "http://x/mcp")
+	if ep, _ = c.LegacyEndpoint("http://x"); ep != "http://x/api" {
+		t.Fatalf("stale eviction removed newer endpoint: %q", ep)
+	}
+	c.ForgetLegacy("http://x", "http://x/api")
+	if ep, ok = c.LegacyEndpoint("http://x"); ok {
+		t.Fatalf("forgotten endpoint still cached: %q", ep)
+	}
 }
 
-// TestDiscoveryCacheNilSafe pins the contract that a nil cache behaves as an
-// always-miss store: executors built outside the engine pass no cache and
-// must keep working unchanged.
 func TestDiscoveryCacheNilSafe(t *testing.T) {
 	var c *DiscoveryCache
 	if _, ok := c.LegacyEndpoint("http://x"); ok {
 		t.Fatal("nil LegacyEndpoint must miss")
 	}
 	c.RememberLegacy("http://x", "http://x/mcp") // must not panic
+	c.ForgetLegacy("http://x", "http://x/mcp")
 }

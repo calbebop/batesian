@@ -43,3 +43,15 @@ func (c *DiscoveryCache) RememberLegacy(baseURL, endpoint string) {
 	}
 	c.legacy[baseURL] = endpoint
 }
+
+// ForgetLegacy removes a stale endpoint if it is still cached.
+func (c *DiscoveryCache) ForgetLegacy(baseURL, endpoint string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if current, ok := c.legacy[baseURL]; ok && current == endpoint {
+		delete(c.legacy, baseURL)
+	}
+}

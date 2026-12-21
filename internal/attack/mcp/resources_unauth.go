@@ -380,14 +380,15 @@ func initializeMCP(ctx context.Context, client *attack.HTTPClient, baseURL strin
 	for _, ep := range endpoints {
 		initResp, err := client.POST(ctx, ep, nil, legacyHandshakeBody())
 		if err != nil {
+			if hadCached && ep == cachedEp {
+				client.Discovery().ForgetLegacy(baseURL, cachedEp)
+			}
 			continue // transport failure: nothing answered, so nothing to explain
 		}
 		if !initResp.IsSuccess() || !initializeSucceeded(initResp.Body) {
 			closeProbeSession(ctx, client, ep, initResp, "", latestStable)
 			if hadCached && ep == cachedEp {
-				// The remembered endpoint has gone stale: forget it and let
-				// this walk continue over every candidate as before.
-				client.Discovery().RememberLegacy(baseURL, "")
+				client.Discovery().ForgetLegacy(baseURL, cachedEp)
 			}
 			observed.observe(classifyInitFailure(ep, client.PresentsCredential(ep), initResp))
 			continue
@@ -407,6 +408,9 @@ func initializeMCP(ctx context.Context, client *attack.HTTPClient, baseURL strin
 		})
 		if !initializedNotificationOK(ack, ackErr) {
 			closeLegacySessions(ctx, client, []mcpSession{session})
+			if hadCached && ep == cachedEp {
+				client.Discovery().ForgetLegacy(baseURL, cachedEp)
+			}
 			return mcpSession{}, fmt.Errorf("%w: notifications/initialized at %s did not complete",
 				attack.ErrInconclusive, ep)
 		}

@@ -68,3 +68,34 @@ func TestDiscoveryCacheSkipsWalk(t *testing.T) {
 		t.Errorf("cached walk must not repeat the dead-candidate probe: misses %d -> %d", first, after)
 	}
 }
+
+func TestDiscoveryCacheForgetsRejectedEndpoint(t *testing.T) {
+	var staleAttempts atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if r.URL.Path == "/old" && req.Method == "initialize" {
+			staleAttempts.Add(1)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	cache := attack.NewDiscoveryCache()
+	cache.RememberLegacy(ts.URL, ts.URL+"/old")
+	opts := attack.Options{TimeoutSeconds: 5, Discovery: cache}
+	if _, err := mcp.OpenSessionForTest(ts.URL, opts); err == nil {
+		t.Fatal("expected first resolution to fail")
+	}
+	if ep, ok := cache.LegacyEndpoint(ts.URL); ok {
+		t.Fatalf("rejected endpoint still cached: %q", ep)
+	}
+	if _, err := mcp.OpenSessionForTest(ts.URL, opts); err == nil {
+		t.Fatal("expected second resolution to fail")
+	}
+	if got := staleAttempts.Load(); got != 1 {
+		t.Fatalf("stale endpoint probed %d times, want 1", got)
+	}
+}
