@@ -89,7 +89,7 @@ def stop(proc, log=None):
 
 def scan_count(base):
     """Run batesian, then read the fixture's registered-client count."""
-    out = subprocess.run([BINARY, "scan", "--target", base, "--output", "json", "--timeout", "20"],
+    out = subprocess.run([BINARY, "scan", "--target", f"{base}/mcp", "--output", "json", "--timeout", "20"],
                          capture_output=True, text=True, timeout=180)
     if out.returncode != 0:
         raise RuntimeError(f"batesian exited {out.returncode}:\nstdout:\n{out.stdout}\nstderr:\n{out.stderr}")
