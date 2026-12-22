@@ -74,6 +74,7 @@ func (r outputRedactor) displayTarget() string {
 func credentialHeader(name string) bool {
 	name = strings.ToLower(name)
 	if name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "key" ||
+		name == "apikey" || name == "x-apikey" ||
 		strings.HasPrefix(name, "x-auth") || strings.HasSuffix(name, "-key") {
 		return true
 	}

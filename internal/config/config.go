@@ -65,6 +65,8 @@ type Config struct {
 	// endpoints may use. The target origin itself is always allowed.
 	OAuthOrigins []string `yaml:"oauth_origins"`
 
+	MCPLegacyOAuthDiscovery bool `yaml:"mcp_legacy_oauth_discovery"`
+
 	// MCPScopeTools are approved calls the limited principal should be denied.
 	MCPScopeTools []string `yaml:"mcp_scope_tools"`
 
@@ -614,6 +616,10 @@ func Example() string {
 # when they are part of the scan scope.
 # oauth_origins:
 #   - https://login.example.com
+
+# Use same-origin authorization-server discovery without protected-resource
+# metadata only for a known legacy MCP deployment.
+# mcp_legacy_oauth_discovery: false
 
 # Tools the scope-confusion rule may invoke under all three test identities.
 # mcp_scope_tools:

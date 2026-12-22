@@ -29,6 +29,7 @@ type resourceMetadataGate struct {
 	endpoint  string
 	response  *attack.Response
 	method    string
+	version   string
 	verified  bool
 	ambiguous bool
 }
@@ -111,7 +112,8 @@ func probeResourceMetadataGate(ctx context.Context, client, anon *attack.HTTPCli
 		legacyAnon, anonErr := anon.POST(ctx, ep, nil, json.RawMessage(mcpInitBody))
 		if anonErr == nil && legacyAnon != nil && legacyAnon.StatusCode == http.StatusUnauthorized {
 			if legacyOK && hasBearerChallenge(legacyAnon) {
-				return resourceMetadataGate{endpoint: ep, response: legacyAnon, method: "initialize", verified: true}
+				return resourceMetadataGate{endpoint: ep, response: legacyAnon, method: "initialize",
+					version: negotiatedVersion(legacy.Body), verified: true}
 			}
 			ambiguous = true
 		}

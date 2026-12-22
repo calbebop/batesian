@@ -131,6 +131,7 @@ func TestOAuthDiscovery_UsesReadableFallback(t *testing.T) {
 	for _, rule := range oauthDiscoveryRules() {
 		t.Run(rule.name, func(t *testing.T) {
 			opts := testOpts()
+			opts.MCPLegacyOAuthDiscovery = true
 			opts.OOBListenerURL = "http://oob.batesian.invalid"
 			findings, err := rule.exec.Execute(t.Context(), srv.URL, opts)
 			if len(findings) != 0 {
@@ -145,6 +146,87 @@ func TestOAuthDiscovery_UsesReadableFallback(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("readable fallback should reach the rule's probe: %v", err)
+			}
+		})
+	}
+}
+
+func TestOAuthDiscovery_FallbackRequiresLegacyMCPGate(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		version       string
+		optIn         bool
+		registrations int32
+	}{
+		{name: "unrelated OAuth server"},
+		{name: "modern MCP", version: "2025-11-25"},
+		{name: "legacy MCP", version: "2025-03-26", registrations: 1},
+		{name: "explicit legacy opt-in", optIn: true, registrations: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registrations atomic.Int32
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/.well-known/oauth-authorization-server":
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"issuer": srv.URL, "registration_endpoint": srv.URL + "/register",
+					})
+				case "/register":
+					registrations.Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+				case "/mcp":
+					if tc.version == "" {
+						http.NotFound(w, r)
+						return
+					}
+					if r.Header.Get("Authorization") != "Bearer owner-token" {
+						w.Header().Set("WWW-Authenticate", `Bearer realm="mcp"`)
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					var req struct {
+						ID int `json:"id"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"result": map[string]any{
+							"protocolVersion": tc.version,
+							"capabilities":    map[string]any{},
+							"serverInfo":      map[string]string{"name": "fixture", "version": "1"},
+						},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			opts := attack.Options{Token: "owner-token", MCPLegacyOAuthDiscovery: tc.optIn}
+			findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", opts)
+			if len(findings) != 0 || registrations.Load() != tc.registrations {
+				t.Fatalf("findings=%+v registrations=%d, want %d", findings, registrations.Load(), tc.registrations)
+			}
+			if tc.registrations == 0 && !errors.Is(err, attack.ErrInconclusive) {
+				t.Fatalf("unbound OAuth server must be inconclusive, got %v", err)
+			}
+			if tc.registrations != 0 && err != nil {
+				t.Fatalf("verified fallback failed: %v", err)
+			}
+			if tc.name == "unrelated OAuth server" {
+				for _, rule := range oauthDiscoveryRules() {
+					if rule.name == "DCR" || rule.name == "token replay" {
+						continue
+					}
+					findings, err := rule.exec.Execute(t.Context(), srv.URL+"/mcp", opts)
+					if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || registrations.Load() != 0 {
+						t.Fatalf("%s used an unrelated authorization server: findings=%+v err=%v registrations=%d",
+							rule.name, findings, err, registrations.Load())
+					}
+				}
 			}
 		})
 	}
@@ -210,7 +292,9 @@ func TestOAuthDiscovery_UsesRootAfterInvalidPathIssuer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	findings, err := mcpattack.NewConfusedDeputyExecutor(confusedDeputyRC()).Execute(t.Context(), srv.URL+"/mcp", testOpts())
+	opts := testOpts()
+	opts.MCPLegacyOAuthDiscovery = true
+	findings, err := mcpattack.NewConfusedDeputyExecutor(confusedDeputyRC()).Execute(t.Context(), srv.URL+"/mcp", opts)
 	if len(findings) != 0 || err != nil || registrations.Load() != 1 {
 		t.Fatalf("valid root issuer was not reached: findings=%+v registrations=%d err=%v", findings, registrations.Load(), err)
 	}
@@ -357,7 +441,9 @@ func TestOAuthDiscovery_UsesOIDCAfterNonOKIssuerMetadata(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	findings, err := mcpattack.NewConfusedDeputyExecutor(confusedDeputyRC()).Execute(t.Context(), srv.URL, testOpts())
+	opts := testOpts()
+	opts.MCPLegacyOAuthDiscovery = true
+	findings, err := mcpattack.NewConfusedDeputyExecutor(confusedDeputyRC()).Execute(t.Context(), srv.URL, opts)
 	if len(findings) != 0 || err != nil || registrations.Load() != 1 || wrongRegistrations.Load() != 0 {
 		t.Fatalf("invalid issuer metadata was used: findings=%+v registrations=%d wrong=%d err=%v",
 			findings, registrations.Load(), wrongRegistrations.Load(), err)

@@ -98,7 +98,7 @@ func oauthDiscoveryIncomplete(reasons []string) error {
 }
 
 // discoverOAuthFields follows protected-resource metadata when available.
-func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL string, fields ...string) (map[string]string, error) {
+func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options, fields ...string) (map[string]string, error) {
 	var incomplete []string
 	var resource *attack.Response
 	advertised, challengedEndpoint, _, _ := probeWWWAuthenticateResourceMetadata(ctx, client, baseURL)
@@ -151,7 +151,22 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 		return nil, err
 	}
 	incomplete = append(incomplete, reasons...)
-	return values, oauthDiscoveryIncomplete(incomplete)
+	if values == nil || len(incomplete) != 0 {
+		return values, oauthDiscoveryIncomplete(incomplete)
+	}
+	if opts.MCPLegacyOAuthDiscovery {
+		return values, nil
+	}
+	// Before 2025-06-18, MCP used same-origin authorization-server discovery.
+	// Later revisions require protected-resource metadata to bind an issuer to
+	// the MCP endpoint. A colocated OAuth server alone is not that binding.
+	vars := attack.NewVars(baseURL, "")
+	anon := attack.NewUnauthHTTPClient(opts, vars)
+	gate := probeResourceMetadataGate(ctx, client, anon, baseURL)
+	if !gate.verified || gate.method != "initialize" || gate.version != "2025-03-26" {
+		return nil, fmt.Errorf("%w: same-origin authorization-server metadata is not linked to a verified legacy MCP OAuth endpoint", attack.ErrInconclusive)
+	}
+	return values, nil
 }
 
 // prmMatchesTarget enforces RFC 9728's exact resource binding.

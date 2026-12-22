@@ -267,6 +267,7 @@ skip_tls: true
 oob_url: https://oob.example.com
 oauth_origins:
   - https://login.example.com
+mcp_legacy_oauth_discovery: true
 mcp_scope_tools:
   - delete_item
 mcp_invoke_tools:
@@ -312,6 +313,9 @@ severities:
 	}
 	if len(cfg.OAuthOrigins) != 1 || cfg.OAuthOrigins[0] != "https://login.example.com" {
 		t.Errorf("oauth_origins: got %v", cfg.OAuthOrigins)
+	}
+	if !cfg.MCPLegacyOAuthDiscovery {
+		t.Error("mcp_legacy_oauth_discovery was not loaded")
 	}
 	if len(cfg.MCPScopeTools) != 1 || cfg.MCPScopeTools[0] != "delete_item" {
 		t.Errorf("mcp_scope_tools: got %v", cfg.MCPScopeTools)

@@ -26,6 +26,8 @@ Run:
     python testdata/mcp_oauth_dcr_server.py unmanaged
 
 Endpoints:
+    POST   http://127.0.0.1:7788/mcp
+    GET    http://127.0.0.1:7788/.well-known/oauth-protected-resource/mcp
     GET    http://127.0.0.1:7788/.well-known/oauth-authorization-server
     POST   http://127.0.0.1:7788/register
     DELETE http://127.0.0.1:7788/register/{client_id}   (managed posture only)
@@ -63,6 +65,22 @@ async def oauth_metadata(request: Request) -> JSONResponse:
         "scopes_supported": ["tools:read", "resources:read"],
         "grant_types_supported": ["authorization_code"],
         "response_types_supported": ["code"],
+    })
+
+
+async def resource_metadata(request: Request) -> JSONResponse:
+    base = str(request.base_url).rstrip("/")
+    return JSONResponse({
+        "resource": f"{base}/mcp",
+        "authorization_servers": [base],
+    })
+
+
+async def mcp_endpoint(request: Request) -> Response:
+    base = str(request.base_url).rstrip("/")
+    metadata_url = f"{base}/.well-known/oauth-protected-resource/mcp"
+    return Response(status_code=401, headers={
+        "WWW-Authenticate": f'Bearer resource_metadata="{metadata_url}"',
     })
 
 
@@ -128,6 +146,8 @@ async def list_clients(request: Request) -> JSONResponse:
 
 
 routes = [
+    Route("/mcp", mcp_endpoint, methods=["POST"]),
+    Route("/.well-known/oauth-protected-resource/mcp", resource_metadata, methods=["GET"]),
     Route("/.well-known/oauth-authorization-server", oauth_metadata, methods=["GET"]),
     Route("/register", register_client, methods=["POST"]),
     Route("/register/{client_id}", manage_client, methods=["DELETE"]),
@@ -140,6 +160,8 @@ if __name__ == "__main__":
     if POSTURE not in POSTURES:
         sys.exit(f"unknown posture {POSTURE!r}; expected one of {', '.join(POSTURES)}")
     print(f"Starting vulnerable OAuth DCR server ({POSTURE}) on http://127.0.0.1:{PORT}")
+    print("  POST /mcp  (Bearer challenge with resource metadata)")
+    print("  GET  /.well-known/oauth-protected-resource/mcp")
     print("  GET  /.well-known/oauth-authorization-server")
     print("  POST /register  (no auth, accepts any scopes and redirect URIs)")
     if POSTURE == "managed":

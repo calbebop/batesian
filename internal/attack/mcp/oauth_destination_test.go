@@ -17,6 +17,14 @@ import (
 func oauthMetadataTarget(t *testing.T, metadata map[string]interface{}, fallback http.Handler) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource" {
+			base := "http://" + r.Host
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base, "authorization_servers": []string{base},
+			})
+			return
+		}
 		if r.URL.Path == "/.well-known/oauth-authorization-server" {
 			w.Header().Set("Content-Type", "application/json")
 			document := make(map[string]interface{}, len(metadata)+1)

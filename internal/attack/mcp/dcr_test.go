@@ -48,6 +48,13 @@ func newDCRServer(t *testing.T, support dcrSupport, grantedScope string) *dcrSer
 	t.Helper()
 	d := &dcrServer{live: map[string]string{}, support: support, grantedScope: grantedScope}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		base := "http://" + r.Host
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": base, "authorization_servers": []string{base},
+		})
+	})
 
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		base := "http://" + r.Host
@@ -63,6 +70,10 @@ func newDCRServer(t *testing.T, support dcrSupport, grantedScope string) *dcrSer
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["application_type"] != "web" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		name, _ := body["client_name"].(string)
 		redirects, _ := body["redirect_uris"].([]interface{})
 
