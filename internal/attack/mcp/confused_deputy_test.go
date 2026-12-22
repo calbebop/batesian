@@ -39,6 +39,14 @@ func confusedDeputyServer(mode string) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(v)
 		}
 		switch {
+		case r.URL.Path == "/.well-known/oauth-protected-resource":
+			if mode == "not-oauth" {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(http.StatusOK, map[string]interface{}{
+				"resource": base, "authorization_servers": []string{base},
+			})
 		case r.URL.Path == "/.well-known/oauth-authorization-server":
 			if mode == "not-oauth" {
 				http.NotFound(w, r)
@@ -64,6 +72,10 @@ func confusedDeputyServer(mode string) *httptest.Server {
 			}
 			var body map[string]interface{}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["application_type"] != "web" {
+				writeJSON(http.StatusBadRequest, map[string]interface{}{"error": "invalid_client_metadata"})
+				return
+			}
 			redirects, _ := body["redirect_uris"].([]interface{})
 			if mode == "dcr-restricted" && hasInvalidTLDRedirect(redirects) {
 				writeJSON(http.StatusBadRequest, map[string]interface{}{"error": "invalid_redirect_uri"})

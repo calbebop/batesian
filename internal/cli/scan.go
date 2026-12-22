@@ -63,6 +63,7 @@ func init() {
 	scanCmd.Flags().String("proxy", "", "Route all requests through an intercepting proxy, e.g. 127.0.0.1:8080 (default: honor HTTPS_PROXY/HTTP_PROXY/NO_PROXY); usually paired with --skip-tls")
 	scanCmd.Flags().String("a2a-grpc-target", "", "Opt in to A2A gRPC checks at this card-advertised grpc:// loopback or grpcs:// host:port")
 	scanCmd.Flags().StringSlice("oauth-origin", nil, "Allow target-advertised OAuth endpoints on this exact additional origin (comma-separated)")
+	scanCmd.Flags().Bool("mcp-legacy-oauth-discovery", false, "Allow same-origin OAuth discovery without MCP protected-resource metadata")
 	scanCmd.Flags().StringSlice("mcp-scope-tool", nil, "Allow calls to this tool and assert the limited principal lacks its required scope (comma-separated)")
 	scanCmd.Flags().StringSlice("mcp-invoke-tool", nil, "Allow traversal and task rules to call this exact MCP tool name (comma-separated)")
 	scanCmd.Flags().String("oob-url", "", "External OOB server URL (default: start a local listener automatically)")
@@ -136,6 +137,7 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 	proxy, _ := cmd.Flags().GetString("proxy")
 	a2aGRPCTarget, _ := cmd.Flags().GetString("a2a-grpc-target")
 	oauthOrigins, _ := cmd.Flags().GetStringSlice("oauth-origin")
+	legacyOAuthDiscovery, _ := cmd.Flags().GetBool("mcp-legacy-oauth-discovery")
 	mcpScopeTools, _ := cmd.Flags().GetStringSlice("mcp-scope-tool")
 	mcpInvokeTools, _ := cmd.Flags().GetStringSlice("mcp-invoke-tool")
 	oobURL, _ := cmd.Flags().GetString("oob-url")
@@ -282,6 +284,9 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 		}
 	}
 	oauthOrigins = effectiveOAuthOrigins(cmd.Flags().Changed("oauth-origin"), oauthOrigins, cfg.OAuthOrigins)
+	if !cmd.Flags().Changed("mcp-legacy-oauth-discovery") {
+		legacyOAuthDiscovery = cfg.MCPLegacyOAuthDiscovery
+	}
 	if err := attackpkg.ValidateOAuthOrigins(oauthOrigins); err != nil {
 		return err
 	}
@@ -453,6 +458,7 @@ func runScan(cmd *cobra.Command, args []string) (runErr error) {
 		A2AGRPCTarget:               a2aGRPCTarget,
 		A2ABatchProbe:               a2aBatchProbe,
 		OAuthOrigins:                oauthOrigins,
+		MCPLegacyOAuthDiscovery:     legacyOAuthDiscovery,
 		MCPScopeTools:               mcpScopeTools,
 		MCPInvokeTools:              mcpInvokeTools,
 		MCPSubscriptionProbe:        subscriptionProbe,

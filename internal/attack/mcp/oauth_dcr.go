@@ -40,7 +40,7 @@ func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts atta
 	unauthClient := attack.NewUnauthHTTPClient(opts, vars)
 
 	// Step 1: Discover the OAuth metadata endpoint to find the registration endpoint.
-	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL)
+	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -54,11 +54,12 @@ func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts atta
 	escalatedScope := "tools:read tools:write resources:write prompts:write admin superuser"
 	clientName := "batesian-probe-" + vars.RandID + "-esc"
 	escalatedResp, err := unauthClient.POSTOAuth(ctx, registrationEndpoint, nil, map[string]interface{}{
-		"client_name":    clientName,
-		"redirect_uris":  []string{"https://batesian.invalid/callback"},
-		"grant_types":    []string{"authorization_code"},
-		"response_types": []string{"code"},
-		"scope":          escalatedScope,
+		"client_name":      clientName,
+		"application_type": "web",
+		"redirect_uris":    []string{"https://batesian.invalid/callback"},
+		"grant_types":      []string{"authorization_code"},
+		"response_types":   []string{"code"},
+		"scope":            escalatedScope,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("DCR registration request failed: %w", err)
@@ -136,8 +137,8 @@ func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts atta
 // discoverRegistrationEndpoint fetches the OAuth server metadata to find the
 // registration_endpoint. Tries /.well-known/oauth-authorization-server first,
 // then /.well-known/openid-configuration.
-func (e *OAuthDCRExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string) (string, error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, "registration_endpoint")
+func (e *OAuthDCRExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, error) {
+	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
 	return fields["registration_endpoint"], err
 }
 

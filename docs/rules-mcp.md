@@ -94,6 +94,13 @@ it checks path-specific protected-resource metadata before the root fallback,
 then follows its advertised authorization server. An unapproved
 authorization-server origin leaves those rules not tested, not clean.
 
+Without protected-resource metadata, Batesian uses same-origin authorization-server
+metadata only after verifying an authenticated MCP `2025-03-26` handshake and an
+anonymous Bearer challenge. For an older deployment whose version cannot be read,
+`--mcp-legacy-oauth-discovery` or `mcp_legacy_oauth_discovery: true` explicitly
+allows the fallback. This may probe an unrelated OAuth service on the same host,
+so select it only when that service belongs to the MCP target.
+
 ### Client registrations are cleaned up
 
 Three of them register an OAuth client, because what DCR accepts cannot be tested
@@ -105,6 +112,8 @@ client management, authenticated with the `registration_access_token` the server
 itself issued. The metadata probe also attempts deletion after a local OOB wait.
 External-OOB mode leaves its client registered so delayed callbacks remain
 observable; remove it after verification.
+
+The registrations declare `application_type: web` for their HTTPS callback URIs.
 
 Cleanup is best effort and never changes a verdict. A server that returns no
 `registration_client_uri`, no `registration_access_token`, or refuses the delete keeps

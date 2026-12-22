@@ -65,6 +65,10 @@ type Options struct {
 	// allowed. Everything else is denied unless it appears here.
 	OAuthOrigins []string
 
+	// MCPLegacyOAuthDiscovery permits same-origin authorization-server metadata
+	// without protected-resource metadata on an explicitly selected target.
+	MCPLegacyOAuthDiscovery bool
+
 	// MCPScopeTools are exact tool names the scope-confusion rule may invoke.
 	MCPScopeTools []string
 

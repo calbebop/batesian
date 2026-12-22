@@ -34,7 +34,7 @@ func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opt
 	client := attack.NewHTTPClient(opts, vars)
 	unauthClient := attack.NewUnauthHTTPClient(opts, vars)
 
-	regEP, authEP, err := discoverOAuthEndpoints(ctx, client, vars.BaseURL)
+	regEP, authEP, err := discoverOAuthEndpoints(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -149,8 +149,8 @@ func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opt
 // discoverOAuthEndpoints reads the authorization-server metadata and returns the
 // registration_endpoint and authorization_endpoint. It tries the RFC 8414
 // authorization-server document first, then the OIDC openid-configuration.
-func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, baseURL string) (registrationEndpoint, authorizationEndpoint string, err error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, "registration_endpoint", "authorization_endpoint")
+func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (registrationEndpoint, authorizationEndpoint string, err error) {
+	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint", "authorization_endpoint")
 	return fields["registration_endpoint"], fields["authorization_endpoint"], err
 }
 
@@ -159,10 +159,11 @@ func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, base
 func registerDCRClient(ctx context.Context, client *attack.HTTPClient, registrationEndpoint, redirectURI,
 	randID string) (clientID string, echoedRedirect bool, outcome dcrOutcome, reg *attack.Response) {
 	resp, err := client.POSTOAuth(ctx, registrationEndpoint, nil, map[string]interface{}{
-		"client_name":    "batesian-cd-" + randID,
-		"redirect_uris":  []string{redirectURI},
-		"grant_types":    []string{"authorization_code"},
-		"response_types": []string{"code"},
+		"client_name":      "batesian-cd-" + randID,
+		"application_type": "web",
+		"redirect_uris":    []string{redirectURI},
+		"grant_types":      []string{"authorization_code"},
+		"response_types":   []string{"code"},
 	})
 	if err != nil {
 		return "", false, dcrOutcome{unavailable: true, detail: "the registration request did not complete"}, nil

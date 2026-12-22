@@ -32,6 +32,16 @@ func omRuleCtx() attack.RuleContext {
 func metadataSSRFServerManaged(mode string, deleted *[]string) *httptest.Server {
 	mux := http.NewServeMux()
 	ts := httptest.NewServer(mux)
+	mux.HandleFunc("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, r *http.Request) {
+		if mode == "no-oauth" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource": ts.URL, "authorization_servers": []string{ts.URL},
+		})
+	})
 	if mode == "fetch-managed" {
 		mux.HandleFunc("/register/", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodDelete {
@@ -61,6 +71,10 @@ func metadataSSRFServerManaged(mode string, deleted *[]string) *httptest.Server 
 		var body map[string]interface{}
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
+		if body["application_type"] != "web" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 
 		if mode == "fetch" || mode == "fetch-canary" || mode == "fetch-managed" || mode == "fetch-reject" {
 			if u, _ := body["jwks_uri"].(string); u != "" {

@@ -261,6 +261,8 @@ func TestCredentialHeader(t *testing.T) {
 	for name, want := range map[string]bool{
 		"Authorization": true,
 		"X-API-Key":     true,
+		"ApiKey":        true,
+		"X-ApiKey":      true,
 		"Cookie":        true,
 		"X-Secret":      true,
 		"X-Tenant-Id":   false,
@@ -269,6 +271,42 @@ func TestCredentialHeader(t *testing.T) {
 	} {
 		if got := credentialHeader(name); got != want {
 			t.Errorf("credentialHeader(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestOutputRedactorReflectedAPIKey(t *testing.T) {
+	const apiKey = "configured-api-key-secret"
+	const xAPIKey = "configured-x-api-key-secret"
+	r := newOutputRedactor("https://agent.example/a2a")
+	r.addCredentialHeader("ApiKey", apiKey)
+	r.addCredentialHeader("X-ApiKey", xAPIKey)
+	r.addCredentialHeader("X-Tenant-Id", "visible-tenant")
+	results := r.results([]engine.RunResult{{
+		Rule:     &rules.Rule{ID: "a2a-test-001"},
+		Findings: []attack.Finding{{RuleID: "a2a-test-001", Title: "marker", Evidence: "visible-tenant"}},
+		TargetObjects: []attack.TargetObject{
+			{Kind: "task", ID: apiKey},
+			{Kind: "task", ID: xAPIKey, Name: "visible-tenant"},
+		},
+	}})
+	var table, sarif bytes.Buffer
+	report.New(&table, true).PrintScanSummary(results)
+	if err := report.WriteSARIF(&sarif, results, "test", r.displayTarget()); err != nil {
+		t.Fatal(err)
+	}
+	jsonBody, err := json.Marshal(testScanJSON(t, r.displayTarget(), results))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for format, body := range map[string]string{
+		"table": table.String(), "sarif": sarif.String(), "json": string(jsonBody),
+	} {
+		if strings.Contains(body, apiKey) || strings.Contains(body, xAPIKey) {
+			t.Errorf("%s output disclosed a reflected API key", format)
+		}
+		if !strings.Contains(body, "visible-tenant") {
+			t.Errorf("%s output hid a non-credential header", format)
 		}
 	}
 }

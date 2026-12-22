@@ -37,6 +37,10 @@ func vulnerableOAuthServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base, "authorization_servers": []string{base},
+			})
 		case "/.well-known/oauth-authorization-server":
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"issuer":                 base,
@@ -79,6 +83,10 @@ func secureOAuthServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base, "authorization_servers": []string{base},
+			})
 		case "/.well-known/oauth-authorization-server":
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"issuer":                 base,
@@ -127,6 +135,10 @@ func authGatedDCRServer(t *testing.T) *httptest.Server {
 		base := "http://" + srv.Listener.Addr().String()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base, "authorization_servers": []string{base},
+			})
 		case "/.well-known/oauth-authorization-server":
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"issuer":                 base,
@@ -216,6 +228,11 @@ func TestOAuthDCR_IncompleteRegistrationMetadata(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
+				case "/.well-known/oauth-protected-resource":
+					base := "http://" + r.Host
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"resource": base, "authorization_servers": []string{base},
+					})
 				case "/.well-known/oauth-authorization-server":
 					_ = json.NewEncoder(w).Encode(map[string]interface{}{
 						"issuer": "http://" + r.Host, "registration_endpoint": "http://" + r.Host + "/register",
