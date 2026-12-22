@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -98,33 +97,27 @@ func oauthDiscoveryIncomplete(reasons []string) error {
 	return fmt.Errorf("%w: OAuth metadata could not be checked: %s", attack.ErrInconclusive, strings.Join(reasons, "; "))
 }
 
-func incompleteOAuthIssuerCoverage(err error, untested int) error {
-	if untested == 0 || err != nil && !errors.Is(err, attack.ErrInconclusive) {
-		return err
-	}
-	label := "authorization server"
-	if untested != 1 {
-		label += "s"
-	}
-	reason := fmt.Errorf("%w: %d other advertised %s not tested", attack.ErrInconclusive, untested, label)
-	if err == nil {
-		return reason
-	}
-	return errors.Join(err, reason)
+const maxOAuthIssuers = 3
+
+type oauthIssuerFields struct {
+	issuer       string
+	fields       map[string]string
+	reason       string
+	notAttempted bool
 }
 
-// discoverOAuthFields follows protected-resource metadata when available.
-func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options, fields ...string) (map[string]string, int, error) {
+// discoverOAuthIssuerFields keeps each advertised issuer's result separate.
+func discoverOAuthIssuerFields(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options, fields ...string) ([]oauthIssuerFields, error) {
 	var incomplete []string
 	var resource *attack.Response
 	advertised, challengedEndpoint, _, _ := probeWWWAuthenticateResourceMetadata(ctx, client, baseURL)
 	if advertised != "" {
 		resp, err := client.GETOAuthUnauth(ctx, advertised)
 		if err != nil || resp == nil {
-			return nil, 0, fmt.Errorf("%w: advertised protected-resource metadata could not be read", attack.ErrInconclusive)
+			return nil, fmt.Errorf("%w: advertised protected-resource metadata could not be read", attack.ErrInconclusive)
 		}
 		if resp.StatusCode != http.StatusOK || !resp.IsJSON() {
-			return nil, 0, fmt.Errorf("%w: advertised protected-resource metadata returned HTTP %d or invalid JSON", attack.ErrInconclusive, resp.StatusCode)
+			return nil, fmt.Errorf("%w: advertised protected-resource metadata returned HTTP %d or invalid JSON", attack.ErrInconclusive, resp.StatusCode)
 		}
 		resource = resp
 	} else {
@@ -140,50 +133,68 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 			AuthorizationServers []string `json:"authorization_servers"`
 		}
 		if json.Unmarshal(resource.Body, &metadata) != nil || !prmMatchesTarget(baseURL, metadata.Resource, resource.URL, challengedEndpoint) || len(metadata.AuthorizationServers) == 0 {
-			return nil, 0, fmt.Errorf("%w: protected-resource metadata does not identify this resource and its authorization servers", attack.ErrInconclusive)
+			return nil, fmt.Errorf("%w: protected-resource metadata does not identify this resource and its authorization servers", attack.ErrInconclusive)
 		}
-		issuers := make([]string, 0, len(metadata.AuthorizationServers))
+		issuers := make([]string, 0, min(len(metadata.AuthorizationServers), maxOAuthIssuers))
 		seen := make(map[string]bool, len(metadata.AuthorizationServers))
+		extra := 0
 		for _, issuer := range metadata.AuthorizationServers {
 			if !seen[issuer] {
 				seen[issuer] = true
-				issuers = append(issuers, issuer)
+				if len(issuers) < maxOAuthIssuers {
+					issuers = append(issuers, issuer)
+				} else {
+					extra++
+				}
 			}
 		}
+		results := make([]oauthIssuerFields, 0, len(issuers)+1)
 		for _, issuer := range issuers {
+			result := oauthIssuerFields{issuer: attack.RedactURL(issuer)}
 			if !validAuthorizationServerIssuer(issuer) {
-				incomplete = append(incomplete, "advertised authorization server issuer URL is invalid or insecure")
+				result.reason = "advertised authorization server issuer URL is invalid or insecure"
+				results = append(results, result)
 				continue
 			}
 			if err := client.ValidateOAuthEndpoint(issuer); err != nil {
-				incomplete = append(incomplete, "advertised authorization server is invalid or outside authorized OAuth origins; use --oauth-origin for a trusted issuer")
+				result.reason = "advertised authorization server is outside authorized OAuth origins; use --oauth-origin for a trusted issuer"
+				results = append(results, result)
 				continue
 			}
 			values, reasons, err := discoverIssuerFields(ctx, client, issuer, true, fields...)
 			if err != nil {
-				incomplete = append(incomplete, err.Error())
+				result.reason = err.Error()
+				results = append(results, result)
 				continue
 			}
 			if values != nil {
-				return values, len(issuers) - 1, nil
+				result.fields = values
+			} else if len(reasons) > 0 {
+				result.reason = strings.Join(reasons, "; ")
+			} else {
+				result.reason = "authorization-server metadata is unavailable or lacks required fields"
 			}
-			incomplete = append(incomplete, reasons...)
+			results = append(results, result)
 		}
-		if len(incomplete) == 0 {
-			incomplete = append(incomplete, "advertised authorization-server metadata is unavailable or lacks required fields")
+		if extra > 0 {
+			results = append(results, oauthIssuerFields{
+				issuer:       "<additional authorization servers>",
+				reason:       fmt.Sprintf("%d distinct issuers not attempted; limit is %d", extra, maxOAuthIssuers),
+				notAttempted: true,
+			})
 		}
-		return nil, 0, oauthDiscoveryIncomplete(incomplete)
+		return results, nil
 	}
 	values, reasons, err := discoverIssuerFields(ctx, client, baseURL, false, fields...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	incomplete = append(incomplete, reasons...)
 	if values == nil || len(incomplete) != 0 {
-		return values, 0, oauthDiscoveryIncomplete(incomplete)
+		return nil, oauthDiscoveryIncomplete(incomplete)
 	}
 	if opts.MCPLegacyOAuthDiscovery {
-		return values, 0, nil
+		return []oauthIssuerFields{{issuer: attack.RedactURL(baseURL), fields: values}}, nil
 	}
 	// Before 2025-06-18, MCP used same-origin authorization-server discovery.
 	// Later revisions require protected-resource metadata to bind an issuer to
@@ -192,9 +203,9 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 	anon := attack.NewUnauthHTTPClient(opts, vars)
 	gate := probeResourceMetadataGate(ctx, client, anon, baseURL)
 	if !gate.verified || gate.method != "initialize" || gate.version != "2025-03-26" {
-		return nil, 0, fmt.Errorf("%w: same-origin authorization-server metadata is not linked to a verified legacy MCP OAuth endpoint", attack.ErrInconclusive)
+		return nil, fmt.Errorf("%w: same-origin authorization-server metadata is not linked to a verified legacy MCP OAuth endpoint", attack.ErrInconclusive)
 	}
-	return values, 0, nil
+	return []oauthIssuerFields{{issuer: attack.RedactURL(baseURL), fields: values}}, nil
 }
 
 // prmMatchesTarget enforces RFC 9728's exact resource binding.
