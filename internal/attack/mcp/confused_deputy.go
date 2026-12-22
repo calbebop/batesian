@@ -29,15 +29,16 @@ func NewConfusedDeputyExecutor(r attack.RuleContext) *ConfusedDeputyExecutor {
 	return &ConfusedDeputyExecutor{rule: r}
 }
 
-func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opts attack.Options) (findings []attack.Finding, resultErr error) {
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	client := attack.NewHTTPClient(opts, vars)
 	unauthClient := attack.NewUnauthHTTPClient(opts, vars)
 
-	regEP, authEP, err := discoverOAuthEndpoints(ctx, client, vars.BaseURL, opts)
+	regEP, authEP, untested, err := discoverOAuthEndpoints(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { resultErr = incompleteOAuthIssuerCoverage(resultErr, untested) }()
 	if authEP == "" || regEP == "" {
 		// No authorization endpoint, or no DCR endpoint to obtain a client_id.
 		// CIMD-only (2025-11-25) and non-OAuth servers land here: not applicable,
@@ -149,9 +150,9 @@ func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opt
 // discoverOAuthEndpoints reads the authorization-server metadata and returns the
 // registration_endpoint and authorization_endpoint. It tries the RFC 8414
 // authorization-server document first, then the OIDC openid-configuration.
-func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (registrationEndpoint, authorizationEndpoint string, err error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint", "authorization_endpoint")
-	return fields["registration_endpoint"], fields["authorization_endpoint"], err
+func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (registrationEndpoint, authorizationEndpoint string, untested int, err error) {
+	fields, untested, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint", "authorization_endpoint")
+	return fields["registration_endpoint"], fields["authorization_endpoint"], untested, err
 }
 
 // registerDCRClient returns the client ID, whether DCR echoed the requested

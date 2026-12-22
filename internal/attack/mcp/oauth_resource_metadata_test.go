@@ -194,6 +194,51 @@ func TestOAuthResourceMetadata_InvalidDocuments(t *testing.T) {
 	}
 }
 
+func TestOAuthResourceMetadata_IssuerURLs(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		issuers     []string
+		wantFinding bool
+	}{
+		{name: "loopback HTTP", issuers: []string{"LOOPBACK"}},
+		{name: "HTTPS", issuers: []string{"https://issuer.example/tenant"}},
+		{name: "uppercase HTTPS", issuers: []string{"HTTPS://issuer.example"}},
+		{name: "IPv6 loopback HTTP", issuers: []string{"http://[::1]:4321"}},
+		{name: "qualified localhost HTTP", issuers: []string{"http://localhost.:4321"}},
+		{name: "two HTTPS issuers", issuers: []string{"https://one.example", "https://two.example"}},
+		{name: "remote HTTP", issuers: []string{"http://issuer.example"}, wantFinding: true},
+		{name: "localhost lookalike", issuers: []string{"http://localhost.evil"}, wantFinding: true},
+		{name: "issuer query", issuers: []string{"https://issuer.example/tenant?region=one"}, wantFinding: true},
+		{name: "empty issuer query", issuers: []string{"https://issuer.example/tenant?"}, wantFinding: true},
+		{name: "empty issuer fragment", issuers: []string{"https://issuer.example/tenant#"}, wantFinding: true},
+		{name: "invalid issuer port", issuers: []string{"https://issuer.example:bad"}, wantFinding: true},
+		{name: "invalid second issuer", issuers: []string{"https://one.example", "http://two.example"}, wantFinding: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &resourceMetadataFixture{challenge: "Bearer", metadata: make(map[string]metadataResponse)}
+			srv := newResourceMetadataServer(t, fixture)
+			defer srv.Close()
+			issuers := append([]string(nil), tc.issuers...)
+			for i, issuer := range issuers {
+				if issuer == "LOOPBACK" {
+					issuers[i] = srv.URL
+				}
+			}
+			body, err := json.Marshal(map[string]any{
+				"resource": srv.URL + "/mcp", "authorization_servers": issuers,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture.metadata["/.well-known/oauth-protected-resource/mcp"] = metadataResponse{body: string(body)}
+			findings, err := runResourceMetadata(t, srv.URL+"/mcp")
+			if err != nil || (len(findings) == 1) != tc.wantFinding {
+				t.Fatalf("findings=%v, err=%v", findings, err)
+			}
+		})
+	}
+}
+
 func TestOAuthResourceMetadata_MissingAndAmbiguous(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

@@ -35,14 +35,15 @@ func NewOAuthMetadataSSRFExecutor(r attack.RuleContext) *OAuthMetadataSSRFExecut
 // OOB callback identifies which field was fetched.
 var urlMetadataFields = []string{"jwks_uri", "sector_identifier_uri", "logo_uri", "client_uri", "policy_uri", "tos_uri"}
 
-func (e *OAuthMetadataSSRFExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+func (e *OAuthMetadataSSRFExecutor) Execute(ctx context.Context, target string, opts attack.Options) (findings []attack.Finding, resultErr error) {
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	client := attack.NewHTTPClient(opts, vars)
 
-	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
+	registrationEndpoint, untested, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { resultErr = incompleteOAuthIssuerCoverage(resultErr, untested) }()
 	if registrationEndpoint == "" {
 		// The server advertises no OAuth DCR, which is not applicable rather than
 		// clean only if the server answered at all.
@@ -181,9 +182,9 @@ func privateCallbackDestination(raw string) bool {
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
 }
 
-func (e *OAuthMetadataSSRFExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
-	return fields["registration_endpoint"], err
+func (e *OAuthMetadataSSRFExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, int, error) {
+	fields, untested, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
+	return fields["registration_endpoint"], untested, err
 }
 
 // matchMarker returns the metadata field whose marker path is a prefix of the

@@ -93,6 +93,10 @@ Discovery follows a `WWW-Authenticate` metadata URL when advertised. Otherwise,
 it checks path-specific protected-resource metadata before the root fallback,
 then follows its advertised authorization server. An unapproved
 authorization-server origin leaves those rules not tested, not clean.
+Issuer URLs with a query or fragment, or non-loopback HTTP, are invalid.
+When metadata lists multiple distinct authorization servers, the DCR probes
+test the first usable issuer and mark the others not tested. Findings from the
+tested issuer remain in the report.
 
 Without protected-resource metadata, Batesian uses same-origin authorization-server
 metadata only after verifying an authenticated MCP `2025-03-26` handshake and an
@@ -235,7 +239,7 @@ On an OAuth-gated MCP endpoint, checks the same-origin URL advertised in the
 Bearer challenge. If no URL is advertised, tries the path-specific RFC 9728
 well-known URI and then the root fallback. The document must return HTTP 200
 with a JSON object, bind `resource` exactly to the identifier used for discovery,
-and list at least one `authorization_servers` entry. A valid root document may
+and list at least one valid `authorization_servers` issuer URL. A valid root document may
 describe the origin while the MCP endpoint lives at `/mcp`. Missing or invalid
 metadata produces an **indicator** finding; transient fetch errors, off-origin
 challenge URLs, and unverified gates remain **not tested**. Metadata is fetched

@@ -102,7 +102,7 @@ func TestDiscoverOAuthFields_TrailingSlashIssuer(t *testing.T) {
 
 				target := srv.URL + "/mcp/"
 				client := attack.NewUnauthHTTPClient(attack.Options{}, attack.NewVars(target, ""))
-				fields, err := discoverOAuthFields(t.Context(), client, target, attack.Options{}, "registration_endpoint")
+				fields, _, err := discoverOAuthFields(t.Context(), client, target, attack.Options{}, "registration_endpoint")
 				if metadataReads.Load() != 1 {
 					t.Fatalf("issuer metadata reads = %d, want 1", metadataReads.Load())
 				}
@@ -141,7 +141,7 @@ func TestDiscoverOAuthFields_TrailingSlashTargetIssuerFallback(t *testing.T) {
 			target := srv.URL + "/mcp/"
 			opts := attack.Options{MCPLegacyOAuthDiscovery: true}
 			client := attack.NewUnauthHTTPClient(opts, attack.NewVars(target, ""))
-			fields, err := discoverOAuthFields(t.Context(), client, target, opts, "registration_endpoint")
+			fields, _, err := discoverOAuthFields(t.Context(), client, target, opts, "registration_endpoint")
 			if wrongClaim {
 				if fields != nil || !errors.Is(err, attack.ErrInconclusive) {
 					t.Fatalf("mismatched issuer accepted: fields=%v err=%v", fields, err)

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -97,18 +98,33 @@ func oauthDiscoveryIncomplete(reasons []string) error {
 	return fmt.Errorf("%w: OAuth metadata could not be checked: %s", attack.ErrInconclusive, strings.Join(reasons, "; "))
 }
 
+func incompleteOAuthIssuerCoverage(err error, untested int) error {
+	if untested == 0 || err != nil && !errors.Is(err, attack.ErrInconclusive) {
+		return err
+	}
+	label := "authorization server"
+	if untested != 1 {
+		label += "s"
+	}
+	reason := fmt.Errorf("%w: %d other advertised %s not tested", attack.ErrInconclusive, untested, label)
+	if err == nil {
+		return reason
+	}
+	return errors.Join(err, reason)
+}
+
 // discoverOAuthFields follows protected-resource metadata when available.
-func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options, fields ...string) (map[string]string, error) {
+func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options, fields ...string) (map[string]string, int, error) {
 	var incomplete []string
 	var resource *attack.Response
 	advertised, challengedEndpoint, _, _ := probeWWWAuthenticateResourceMetadata(ctx, client, baseURL)
 	if advertised != "" {
 		resp, err := client.GETOAuthUnauth(ctx, advertised)
 		if err != nil || resp == nil {
-			return nil, fmt.Errorf("%w: advertised protected-resource metadata could not be read", attack.ErrInconclusive)
+			return nil, 0, fmt.Errorf("%w: advertised protected-resource metadata could not be read", attack.ErrInconclusive)
 		}
 		if resp.StatusCode != http.StatusOK || !resp.IsJSON() {
-			return nil, fmt.Errorf("%w: advertised protected-resource metadata returned HTTP %d or invalid JSON", attack.ErrInconclusive, resp.StatusCode)
+			return nil, 0, fmt.Errorf("%w: advertised protected-resource metadata returned HTTP %d or invalid JSON", attack.ErrInconclusive, resp.StatusCode)
 		}
 		resource = resp
 	} else {
@@ -124,9 +140,21 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 			AuthorizationServers []string `json:"authorization_servers"`
 		}
 		if json.Unmarshal(resource.Body, &metadata) != nil || !prmMatchesTarget(baseURL, metadata.Resource, resource.URL, challengedEndpoint) || len(metadata.AuthorizationServers) == 0 {
-			return nil, fmt.Errorf("%w: protected-resource metadata does not identify this resource and its authorization servers", attack.ErrInconclusive)
+			return nil, 0, fmt.Errorf("%w: protected-resource metadata does not identify this resource and its authorization servers", attack.ErrInconclusive)
 		}
+		issuers := make([]string, 0, len(metadata.AuthorizationServers))
+		seen := make(map[string]bool, len(metadata.AuthorizationServers))
 		for _, issuer := range metadata.AuthorizationServers {
+			if !seen[issuer] {
+				seen[issuer] = true
+				issuers = append(issuers, issuer)
+			}
+		}
+		for _, issuer := range issuers {
+			if !validAuthorizationServerIssuer(issuer) {
+				incomplete = append(incomplete, "advertised authorization server issuer URL is invalid or insecure")
+				continue
+			}
 			if err := client.ValidateOAuthEndpoint(issuer); err != nil {
 				incomplete = append(incomplete, "advertised authorization server is invalid or outside authorized OAuth origins; use --oauth-origin for a trusted issuer")
 				continue
@@ -137,25 +165,25 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 				continue
 			}
 			if values != nil {
-				return values, nil
+				return values, len(issuers) - 1, nil
 			}
 			incomplete = append(incomplete, reasons...)
 		}
 		if len(incomplete) == 0 {
 			incomplete = append(incomplete, "advertised authorization-server metadata is unavailable or lacks required fields")
 		}
-		return nil, oauthDiscoveryIncomplete(incomplete)
+		return nil, 0, oauthDiscoveryIncomplete(incomplete)
 	}
 	values, reasons, err := discoverIssuerFields(ctx, client, baseURL, false, fields...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	incomplete = append(incomplete, reasons...)
 	if values == nil || len(incomplete) != 0 {
-		return values, oauthDiscoveryIncomplete(incomplete)
+		return values, 0, oauthDiscoveryIncomplete(incomplete)
 	}
 	if opts.MCPLegacyOAuthDiscovery {
-		return values, nil
+		return values, 0, nil
 	}
 	// Before 2025-06-18, MCP used same-origin authorization-server discovery.
 	// Later revisions require protected-resource metadata to bind an issuer to
@@ -164,9 +192,9 @@ func discoverOAuthFields(ctx context.Context, client *attack.HTTPClient, baseURL
 	anon := attack.NewUnauthHTTPClient(opts, vars)
 	gate := probeResourceMetadataGate(ctx, client, anon, baseURL)
 	if !gate.verified || gate.method != "initialize" || gate.version != "2025-03-26" {
-		return nil, fmt.Errorf("%w: same-origin authorization-server metadata is not linked to a verified legacy MCP OAuth endpoint", attack.ErrInconclusive)
+		return nil, 0, fmt.Errorf("%w: same-origin authorization-server metadata is not linked to a verified legacy MCP OAuth endpoint", attack.ErrInconclusive)
 	}
-	return values, nil
+	return values, 0, nil
 }
 
 // prmMatchesTarget enforces RFC 9728's exact resource binding.
