@@ -87,8 +87,12 @@ OAuth authorization-server metadata is accepted only when its `issuer` matches
 the issuer used for the well-known URL. Without protected-resource metadata,
 same-origin discovery requires a verified 2025-03-26 MCP OAuth gate or an
 explicit legacy opt-in; a colocated OAuth service alone is insufficient.
-The DCR redirect probe includes an
-S256 PKCE challenge but does not exchange an authorization code. Legacy sessions
+Protected-resource issuer URLs require HTTPS except on loopback, and cannot
+contain a query or fragment. DCR rules mark additional advertised issuers not
+tested while retaining findings from the issuer they probe.
+
+The DCR redirect probe includes an S256 PKCE challenge but does not exchange
+an authorization code. Legacy sessions
 opened through shared wire discovery are closed with DELETE when the server
 issues a session ID. The Origin and logging probes close issued legacy sessions;
 session fixation keeps a confirmed session live for chained rules and closes it

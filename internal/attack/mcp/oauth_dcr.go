@@ -32,7 +32,7 @@ func NewOAuthDCRExecutor(r attack.RuleContext) *OAuthDCRExecutor {
 var adminScopes = []string{"admin", "tools:write", "resources:write", "prompts:write", "write", "superuser", "root"}
 
 // Execute runs the DCR scope escalation test.
-func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts attack.Options) (findings []attack.Finding, resultErr error) {
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	// metadata discovery may use any configured token; the DCR registration is
 	// sent unauthenticated to test the anonymous-attacker exploitation path.
@@ -40,10 +40,11 @@ func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts atta
 	unauthClient := attack.NewUnauthHTTPClient(opts, vars)
 
 	// Step 1: Discover the OAuth metadata endpoint to find the registration endpoint.
-	registrationEndpoint, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
+	registrationEndpoint, untested, err := e.discoverRegistrationEndpoint(ctx, client, vars.BaseURL, opts)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { resultErr = incompleteOAuthIssuerCoverage(resultErr, untested) }()
 	if registrationEndpoint == "" {
 		// Not a finding - this MCP server may not use OAuth 2.1. That holds only
 		// for a server that answered; an unreachable target was never tested.
@@ -137,9 +138,9 @@ func (e *OAuthDCRExecutor) Execute(ctx context.Context, target string, opts atta
 // discoverRegistrationEndpoint fetches the OAuth server metadata to find the
 // registration_endpoint. Tries /.well-known/oauth-authorization-server first,
 // then /.well-known/openid-configuration.
-func (e *OAuthDCRExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, error) {
-	fields, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
-	return fields["registration_endpoint"], err
+func (e *OAuthDCRExecutor) discoverRegistrationEndpoint(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (string, int, error) {
+	fields, untested, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint")
+	return fields["registration_endpoint"], untested, err
 }
 
 // privilegedScopesIn returns the privileged scope tokens present in a granted

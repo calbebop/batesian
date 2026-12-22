@@ -9,12 +9,13 @@ info:
     before judging metadata. It follows a same-origin resource_metadata URL
     from the challenge, or tries the path-specific well-known URI followed by
     the root fallback. The document must be public JSON with an exact resource
-    binding and at least one authorization server. Ambiguous responses and
-    unverified authentication schemes remain inconclusive.
+    binding and at least one valid authorization server issuer. Ambiguous
+    responses and unverified authentication schemes remain inconclusive.
 
   references:
     - https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery
     - https://www.rfc-editor.org/rfc/rfc9728
+    - https://www.rfc-editor.org/rfc/rfc8414
     - https://cwe.mitre.org/data/definitions/436.html
 
   tags:
@@ -34,4 +35,6 @@ remediation: |
   root fallback. A resource_metadata URL in the Bearer challenge must serve
   the document it advertises. Return an application/json object whose resource
   exactly matches the identifier used to discover it, and include a nonempty
-  authorization_servers array. Make the metadata readable without a token.
+  authorization_servers array. Issuer URLs must use HTTPS without a query or
+  fragment; HTTP is suitable only for loopback development. Make the metadata
+  readable without a token.

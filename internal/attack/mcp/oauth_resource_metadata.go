@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -224,12 +225,29 @@ func checkResourceMetadata(ctx context.Context, client *attack.HTTPClient, metad
 		return metadataInvalid, "authorization_servers is missing or empty"
 	}
 	for _, issuer := range issuers {
-		parsed, parseErr := url.Parse(issuer)
-		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" || strings.TrimSpace(issuer) != issuer {
+		if !validAuthorizationServerIssuer(issuer) {
 			return metadataInvalid, "authorization_servers contains an invalid issuer URL"
 		}
 	}
 	return metadataValid, ""
+}
+
+func validAuthorizationServerIssuer(issuer string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(issuer, "#") ||
+		strings.TrimSpace(issuer) != issuer {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") || ip != nil && ip.IsLoopback()
 }
 
 func (e *OAuthResourceMetadataExecutor) finding(gate resourceMetadataGate, metadataURL, reason string) attack.Finding {

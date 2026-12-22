@@ -151,6 +151,150 @@ func TestOAuthDiscovery_UsesReadableFallback(t *testing.T) {
 	}
 }
 
+func TestOAuthDiscovery_MultipleIssuersAreIncomplete(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		name := "first issuer rejects registration"
+		if accepted {
+			name = "first issuer accepts registration"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, rule := range oauthDiscoveryRules() {
+				if rule.name == "token replay" {
+					continue
+				}
+				t.Run(rule.name, func(t *testing.T) {
+					var first, second atomic.Int32
+					var srv *httptest.Server
+					srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						base := srv.URL
+						switch r.URL.Path {
+						case "/mcp":
+							w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+							w.WriteHeader(http.StatusUnauthorized)
+						case "/.well-known/oauth-protected-resource/mcp":
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"resource": base + "/mcp", "authorization_servers": []string{base + "/issuer-one", base + "/issuer-two"},
+							})
+						case "/.well-known/oauth-authorization-server/issuer-one", "/.well-known/oauth-authorization-server/issuer-two":
+							issuer := base + strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-authorization-server")
+							suffix := strings.TrimPrefix(issuer, base+"/issuer-")
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(map[string]string{
+								"issuer": issuer, "registration_endpoint": base + "/register-" + suffix,
+								"authorization_endpoint": base + "/authorize-" + suffix,
+							})
+						case "/register-one", "/register-two":
+							if r.URL.Path == "/register-one" {
+								first.Add(1)
+							} else {
+								second.Add(1)
+							}
+							if !accepted && r.URL.Path == "/register-one" {
+								w.WriteHeader(http.StatusBadRequest)
+								_, _ = w.Write([]byte(`{"error":"invalid_redirect_uri"}`))
+								return
+							}
+							var body map[string]any
+							_ = json.NewDecoder(r.Body).Decode(&body)
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusCreated)
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"client_id": "test-client", "scope": "admin", "redirect_uris": body["redirect_uris"],
+							})
+						case "/authorize-one":
+							w.WriteHeader(http.StatusBadRequest)
+						default:
+							http.NotFound(w, r)
+						}
+					}))
+					defer srv.Close()
+					opts := testOpts()
+					opts.OOBListenerURL = "http://oob.batesian.invalid"
+					findings, err := rule.exec.Execute(t.Context(), srv.URL+"/mcp", opts)
+					if first.Load() != 1 || second.Load() != 0 || !errors.Is(err, attack.ErrInconclusive) ||
+						!strings.Contains(err.Error(), "1 other advertised authorization server") {
+						t.Fatalf("findings=%+v first=%d second=%d err=%v", findings, first.Load(), second.Load(), err)
+					}
+					if (len(findings) > 0) != accepted {
+						t.Fatalf("findings=%+v, want finding=%t", findings, accepted)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOAuthDiscovery_SkipsInvalidIssuerBeforeValid(t *testing.T) {
+	var invalidReads, validRegistrations atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := srv.URL
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base + "/mcp", "authorization_servers": []string{base + "/invalid?region=one", base + "/valid"},
+			})
+		case "/.well-known/oauth-authorization-server/invalid":
+			invalidReads.Add(1)
+		case "/.well-known/oauth-authorization-server/valid":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"issuer": base + "/valid", "registration_endpoint": base + "/register-valid",
+			})
+		case "/register-valid":
+			validRegistrations.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", testOpts())
+	if len(findings) != 0 || invalidReads.Load() != 0 || validRegistrations.Load() != 1 ||
+		!errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), "1 other advertised authorization server") {
+		t.Fatalf("findings=%+v invalid reads=%d valid registrations=%d err=%v",
+			findings, invalidReads.Load(), validRegistrations.Load(), err)
+	}
+}
+
+func TestOAuthDiscovery_DuplicateIssuerIsOneCoverageUnit(t *testing.T) {
+	var registrations atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := srv.URL
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": base + "/mcp", "authorization_servers": []string{base + "/issuer", base + "/issuer"},
+			})
+		case "/.well-known/oauth-authorization-server/issuer":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"issuer": base + "/issuer", "registration_endpoint": base + "/register",
+			})
+		case "/register":
+			registrations.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", testOpts())
+	if len(findings) != 0 || err != nil || registrations.Load() != 1 {
+		t.Fatalf("findings=%+v registrations=%d err=%v", findings, registrations.Load(), err)
+	}
+}
+
 func TestOAuthDiscovery_FallbackRequiresLegacyMCPGate(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
