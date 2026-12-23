@@ -95,8 +95,9 @@ then follows its advertised authorization server. An unapproved
 authorization-server origin leaves those rules not tested, not clean.
 Issuer URLs with a query or fragment, or non-loopback HTTP, are invalid.
 When metadata lists multiple distinct authorization servers, the DCR probes
-test the first usable issuer and mark the others not tested. Findings from the
-tested issuer remain in the report.
+test up to three in advertised order. Each issuer gets a separate registration
+and outcome. Invalid or unapproved issuers and issuers beyond the limit are
+reported as incomplete; findings from tested issuers remain in the report.
 
 Without protected-resource metadata, Batesian uses same-origin authorization-server
 metadata only after verifying an authenticated MCP `2025-03-26` handshake and an

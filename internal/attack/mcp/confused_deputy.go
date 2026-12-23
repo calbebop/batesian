@@ -29,22 +29,13 @@ func NewConfusedDeputyExecutor(r attack.RuleContext) *ConfusedDeputyExecutor {
 	return &ConfusedDeputyExecutor{rule: r}
 }
 
-func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opts attack.Options) (findings []attack.Finding, resultErr error) {
-	vars := attack.NewVars(target, opts.OOBListenerURL)
-	client := attack.NewHTTPClient(opts, vars)
-	unauthClient := attack.NewUnauthHTTPClient(opts, vars)
+func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
+	return runOAuthIssuerProbes(ctx, target, opts, func(ctx context.Context, vars attack.Vars, unauthClient *attack.HTTPClient, fields map[string]string) ([]attack.Finding, error) {
+		return e.probeIssuer(ctx, opts, vars, unauthClient, fields["registration_endpoint"], fields["authorization_endpoint"])
+	}, "registration_endpoint", "authorization_endpoint")
+}
 
-	regEP, authEP, untested, err := discoverOAuthEndpoints(ctx, client, vars.BaseURL, opts)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { resultErr = incompleteOAuthIssuerCoverage(resultErr, untested) }()
-	if authEP == "" || regEP == "" {
-		// No authorization endpoint, or no DCR endpoint to obtain a client_id.
-		// CIMD-only (2025-11-25) and non-OAuth servers land here: not applicable,
-		// but only when something actually answered.
-		return nil, oauthNotApplicable(ctx, client, vars.BaseURL)
-	}
+func (e *ConfusedDeputyExecutor) probeIssuer(ctx context.Context, opts attack.Options, vars attack.Vars, unauthClient *attack.HTTPClient, regEP, authEP string) ([]attack.Finding, error) {
 
 	// Register a client with an off-origin redirect. We use a domain unrelated to
 	// the target's own origin so a server with a redirect allowlist rejects it.
@@ -145,14 +136,6 @@ func (e *ConfusedDeputyExecutor) Execute(ctx context.Context, target string, opt
 	}
 
 	return nil, fmt.Errorf("%w: registration did not confirm the requested redirect URI and the authorization probe did not establish a redirect", attack.ErrInconclusive)
-}
-
-// discoverOAuthEndpoints reads the authorization-server metadata and returns the
-// registration_endpoint and authorization_endpoint. It tries the RFC 8414
-// authorization-server document first, then the OIDC openid-configuration.
-func discoverOAuthEndpoints(ctx context.Context, client *attack.HTTPClient, baseURL string, opts attack.Options) (registrationEndpoint, authorizationEndpoint string, untested int, err error) {
-	fields, untested, err := discoverOAuthFields(ctx, client, baseURL, opts, "registration_endpoint", "authorization_endpoint")
-	return fields["registration_endpoint"], fields["authorization_endpoint"], untested, err
 }
 
 // registerDCRClient returns the client ID, whether DCR echoed the requested

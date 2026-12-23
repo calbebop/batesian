@@ -102,16 +102,19 @@ func TestDiscoverOAuthFields_TrailingSlashIssuer(t *testing.T) {
 
 				target := srv.URL + "/mcp/"
 				client := attack.NewUnauthHTTPClient(attack.Options{}, attack.NewVars(target, ""))
-				fields, _, err := discoverOAuthFields(t.Context(), client, target, attack.Options{}, "registration_endpoint")
+				issuers, err := discoverOAuthIssuerFields(t.Context(), client, target, attack.Options{}, "registration_endpoint")
 				if metadataReads.Load() != 1 {
 					t.Fatalf("issuer metadata reads = %d, want 1", metadataReads.Load())
 				}
+				if len(issuers) != 1 {
+					t.Fatalf("issuers=%v err=%v", issuers, err)
+				}
 				if wrongClaim {
-					if fields != nil || !errors.Is(err, attack.ErrInconclusive) {
-						t.Fatalf("mismatched issuer accepted: fields=%v err=%v", fields, err)
+					if issuers[0].fields != nil || issuers[0].reason == "" {
+						t.Fatalf("mismatched issuer accepted: %+v err=%v", issuers[0], err)
 					}
-				} else if err != nil || fields["registration_endpoint"] != srv.URL+"/register" {
-					t.Fatalf("valid issuer metadata ignored: fields=%v err=%v", fields, err)
+				} else if err != nil || issuers[0].fields["registration_endpoint"] != srv.URL+"/register" {
+					t.Fatalf("valid issuer metadata ignored: issuer=%+v err=%v", issuers[0], err)
 				}
 			})
 		}
@@ -141,13 +144,13 @@ func TestDiscoverOAuthFields_TrailingSlashTargetIssuerFallback(t *testing.T) {
 			target := srv.URL + "/mcp/"
 			opts := attack.Options{MCPLegacyOAuthDiscovery: true}
 			client := attack.NewUnauthHTTPClient(opts, attack.NewVars(target, ""))
-			fields, _, err := discoverOAuthFields(t.Context(), client, target, opts, "registration_endpoint")
+			issuers, err := discoverOAuthIssuerFields(t.Context(), client, target, opts, "registration_endpoint")
 			if wrongClaim {
-				if fields != nil || !errors.Is(err, attack.ErrInconclusive) {
-					t.Fatalf("mismatched issuer accepted: fields=%v err=%v", fields, err)
+				if len(issuers) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("mismatched issuer accepted: issuers=%v err=%v", issuers, err)
 				}
-			} else if err != nil || fields["registration_endpoint"] != srv.URL+"/register" {
-				t.Fatalf("valid issuer metadata ignored: fields=%v err=%v", fields, err)
+			} else if err != nil || len(issuers) != 1 || issuers[0].fields["registration_endpoint"] != srv.URL+"/register" {
+				t.Fatalf("valid issuer metadata ignored: issuers=%v err=%v", issuers, err)
 			}
 		})
 	}

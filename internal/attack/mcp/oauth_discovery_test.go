@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,7 +152,7 @@ func TestOAuthDiscovery_UsesReadableFallback(t *testing.T) {
 	}
 }
 
-func TestOAuthDiscovery_MultipleIssuersAreIncomplete(t *testing.T) {
+func TestOAuthDiscovery_ProbesEachIssuer(t *testing.T) {
 	for _, accepted := range []bool{false, true} {
 		name := "first issuer rejects registration"
 		if accepted {
@@ -211,13 +212,36 @@ func TestOAuthDiscovery_MultipleIssuersAreIncomplete(t *testing.T) {
 					defer srv.Close()
 					opts := testOpts()
 					opts.OOBListenerURL = "http://oob.batesian.invalid"
+					opts.BindingState = &attack.BindingState{}
+					opts.TargetState = &attack.TargetState{}
 					findings, err := rule.exec.Execute(t.Context(), srv.URL+"/mcp", opts)
-					if first.Load() != 1 || second.Load() != 0 || !errors.Is(err, attack.ErrInconclusive) ||
-						!strings.Contains(err.Error(), "1 other advertised authorization server") {
+					if first.Load() != 1 || second.Load() != 1 {
 						t.Fatalf("findings=%+v first=%d second=%d err=%v", findings, first.Load(), second.Load(), err)
 					}
-					if (len(findings) > 0) != accepted {
-						t.Fatalf("findings=%+v, want finding=%t", findings, accepted)
+					wantFindings := 2
+					if !accepted {
+						wantFindings = 1
+					}
+					if len(findings) != wantFindings {
+						t.Fatalf("findings=%+v, want %d", findings, wantFindings)
+					}
+					wantIncomplete := !accepted && rule.name == "metadata SSRF"
+					if errors.Is(err, attack.ErrInconclusive) != wantIncomplete || (!wantIncomplete && err != nil) {
+						t.Fatalf("unexpected coverage result: %v", err)
+					}
+					outcomes := opts.BindingState.Snapshot()
+					if len(outcomes) != 2 || outcomes[1].Status != attack.BindingTested {
+						t.Fatalf("issuer outcomes=%+v", outcomes)
+					}
+					if wantIncomplete && outcomes[0].Status != attack.BindingInconclusive {
+						t.Fatalf("first issuer outcome=%+v", outcomes[0])
+					}
+					objects := opts.TargetState.Snapshot()
+					if len(objects) != wantFindings {
+						t.Fatalf("registrations=%+v, want %d", objects, wantFindings)
+					}
+					if len(objects) == 2 && (objects[0].Name == objects[1].Name || objects[0].Endpoint == objects[1].Endpoint) {
+						t.Fatalf("issuers shared registration state: %+v", objects)
 					}
 				})
 			}
@@ -256,7 +280,7 @@ func TestOAuthDiscovery_SkipsInvalidIssuerBeforeValid(t *testing.T) {
 	defer srv.Close()
 	findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", testOpts())
 	if len(findings) != 0 || invalidReads.Load() != 0 || validRegistrations.Load() != 1 ||
-		!errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), "1 other advertised authorization server") {
+		!errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), "invalid or insecure") {
 		t.Fatalf("findings=%+v invalid reads=%d valid registrations=%d err=%v",
 			findings, invalidReads.Load(), validRegistrations.Load(), err)
 	}
@@ -292,6 +316,118 @@ func TestOAuthDiscovery_DuplicateIssuerIsOneCoverageUnit(t *testing.T) {
 	findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", testOpts())
 	if len(findings) != 0 || err != nil || registrations.Load() != 1 {
 		t.Fatalf("findings=%+v registrations=%d err=%v", findings, registrations.Load(), err)
+	}
+}
+
+func TestOAuthDiscovery_CapsDistinctIssuers(t *testing.T) {
+	var registrations [4]atomic.Int32
+	var metadataReads [4]atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := srv.URL
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			issuers := []string{base + "/issuer-1", base + "/issuer-2", base + "/issuer-3", base + "/issuer-4"}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": base + "/mcp", "authorization_servers": issuers})
+		default:
+			for i := range registrations {
+				n := strconv.Itoa(i + 1)
+				if r.URL.Path == "/.well-known/oauth-authorization-server/issuer-"+n {
+					metadataReads[i].Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"issuer": base + "/issuer-" + n, "registration_endpoint": base + "/register-" + n,
+					})
+					return
+				}
+				if r.URL.Path == "/register-"+n {
+					registrations[i].Add(1)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	opts := testOpts()
+	opts.BindingState = &attack.BindingState{}
+	findings, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), srv.URL+"/mcp", opts)
+	if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+	for i := range registrations {
+		want := int32(1)
+		if i == 3 {
+			want = 0
+		}
+		if registrations[i].Load() != want {
+			t.Fatalf("issuer %d registrations=%d, want %d", i+1, registrations[i].Load(), want)
+		}
+		if metadataReads[i].Load() != want {
+			t.Fatalf("issuer %d metadata reads=%d, want %d", i+1, metadataReads[i].Load(), want)
+		}
+	}
+	outcomes := opts.BindingState.Snapshot()
+	if len(outcomes) != 4 || outcomes[3].Status != attack.BindingNotAttempted {
+		t.Fatalf("issuer outcomes=%+v", outcomes)
+	}
+}
+
+func TestOAuthDiscovery_RequiresApprovedIssuerOrigin(t *testing.T) {
+	var metadataReads, registrations atomic.Int32
+	var issuer *httptest.Server
+	issuer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			metadataReads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"issuer": issuer.URL, "registration_endpoint": issuer.URL + "/register",
+			})
+		case "/register":
+			registrations.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer issuer.Close()
+	var resource *httptest.Server
+	resource = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+resource.URL+`/.well-known/oauth-protected-resource/mcp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource": resource.URL + "/mcp", "authorization_servers": []string{issuer.URL},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer resource.Close()
+
+	opts := testOpts()
+	opts.BindingState = &attack.BindingState{}
+	_, err := mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), resource.URL+"/mcp", opts)
+	if !errors.Is(err, attack.ErrInconclusive) || metadataReads.Load() != 0 || registrations.Load() != 0 {
+		t.Fatalf("unapproved issuer was contacted: metadata=%d registrations=%d err=%v", metadataReads.Load(), registrations.Load(), err)
+	}
+	outcomes := opts.BindingState.Snapshot()
+	if len(outcomes) != 1 || outcomes[0].Status != attack.BindingInconclusive {
+		t.Fatalf("unapproved issuer outcomes=%+v", outcomes)
+	}
+	opts.OAuthOrigins = []string{issuer.URL}
+	_, err = mcpattack.NewOAuthDCRExecutor(oauthRC()).Execute(t.Context(), resource.URL+"/mcp", opts)
+	if err != nil || metadataReads.Load() != 1 || registrations.Load() != 1 {
+		t.Fatalf("approved issuer was not probed: metadata=%d registrations=%d err=%v", metadataReads.Load(), registrations.Load(), err)
 	}
 }
 
