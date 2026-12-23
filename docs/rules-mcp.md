@@ -1566,6 +1566,7 @@ Findings omit raw server names and version suffixes.
 - **mcp-git** >=2026.10.10 <2026.11.27 - repository path environment disclosure (GHSA-f33v-89w7-f9vc; fixed in 2026.11.27)
 - **mcp-git** >=2026.10.10 <2026.11.27 - alternate object store race (GHSA-5pwg-5xfw-x322; fixed in 2026.11.27)
 - **mcp-git** >=2026.11.4 <2026.11.27 - ignored file overwrite during merge (GHSA-qf89-h82f-h5r5; fixed in 2026.11.27)
+- **mcp-git** >=2026.11.4 <2026.12.18 - credential disclosure from an `ext::` remote command (GHSA-3vc8-qc33-7g2j; fixed in 2026.12.18)
 - **serena** <1.5.2 - dashboard memory poisoning to RCE via DNS rebinding (CVE-2026-49471)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - path validation mismatch (GHSA-7rgq-gccq-qphx; fixed in 2.0.1)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - symlink metadata disclosure (GHSA-hhwq-wxfx-cj7g; fixed in 2.0.1)
@@ -1575,6 +1576,7 @@ Findings omit raw server names and version suffixes.
 - **secure-filesystem-server** >=1.0.0 <2.3.0 - move source-parent race (GHSA-7m4x-rv66-mxhh; fixed in 2.3.0)
 - **secure-filesystem-server** >=1.0.0 <2.4.0 - directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.0)
 - **secure-filesystem-server** >=2.4.0 <2.4.1 - remaining Windows directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.1)
+- **secure-filesystem-server** >=1.0.0 <2.5.0 or >=2025.7.29 <=2026.8.31 - quadratic `read_text_file` head or tail processing (GHSA-rppc-7pwm-qf4p; fixed in 2.5.0)
 - **memory-server** >=1.0.0 <2.2.2 - temporary file permission race on Linux with a local actor (GHSA-48j5-hj63-c82c; fixed in 2.2.2)
 - **mcp-servers/everything** >=1.0.0 <2.3.1 or >=2026.1.14 <=2026.8.31 - NAT64 SSRF guard gap in `gzip-file-as-resource` (GHSA-38j4-j742-j7r3; fixed in 2.3.1)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - IDNA private-address guard bypass (GHSA-v38p-wf49-hx2j; fixed in 2026.10.24)
@@ -1592,10 +1594,12 @@ installed packages and the relevant control interfaces separately.
 The filesystem, memory, Everything, fetch, `mcp-git`, and `serena` names match exactly.
 Bounds within a range must all match; Everything has two alternative release
 lines. A prerelease of a fixed version remains below that version. These
-advisories also affect older package releases. Earlier filesystem builds report
-a static `0.2.0` server version, and earlier `mcp-fetch` and `mcp-server-git` builds may
-report the SDK version. The inventory rule does not match those older ranges;
-verify the installed packages directly.
+advisories also affect older package releases. Earlier filesystem builds can
+report a static `0.2.0` server version; the rule reports one low inventory lead
+for it, without claiming a vulnerability match. Date-based filesystem releases
+from 2025.7.29 through 2026.8.31 are matched only when a package version is
+reported on the wire. Earlier `mcp-fetch` and `mcp-server-git` builds may report the SDK version.
+Verify installed packages directly when the handshake does not identify them.
 
 The newer filesystem and memory races need a competing local process; routine
 scans do not attempt them. The 2.4.0 filesystem follow-on indicator applies only

@@ -128,6 +128,12 @@ var vvTable = []vvAdvisory{
 		refs:  "GHSA-qf89-h82f-h5r5", fixed: "2026.11.27", pkg: "mcp-server-git",
 	},
 	{
+		key: "mcp-git", affected: ">=2026.11.4 <2026.12.18", severity: "low",
+		title: "reference git server ext remote command credential disclosure",
+		refs:  "GHSA-3vc8-qc33-7g2j", fixed: "2026.12.18", pkg: "mcp-server-git",
+		note: "Exposure requires an ext:: remote command containing a credential; this scan does not read remotes.",
+	},
+	{
 		key: "serena", affected: "<1.5.2", severity: "high",
 		title: "Serena dashboard memory poisoning to RCE via DNS rebinding",
 		refs:  "CVE-2026-49471",
@@ -180,6 +186,13 @@ var vvTable = []vvAdvisory{
 		title: "reference filesystem server Windows directory listing race",
 		refs:  "GHSA-rq2p-q7c4-6g27", fixed: "2.4.1", pkg: "@modelcontextprotocol/server-filesystem",
 		note: "Version 2.4.0 has this remaining gap only on Windows; verify the server host OS.",
+	},
+	{
+		key:      "secure-filesystem-server",
+		affected: ">=1.0.0 <2.5.0 || >=2025.7.29 <=2026.8.31", severity: "low",
+		title: "reference filesystem server quadratic head and tail reads",
+		refs:  "GHSA-rppc-7pwm-qf4p", fixed: "2.5.0", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "Date-based releases may report a static server version; verify the installed package before treating a missing match as patched.",
 	},
 	{
 		key:      "memory-server",
@@ -288,6 +301,10 @@ const metaServerInfoKey = "io.modelcontextprotocol/serverInfo"
 // is the honest shape when the ranges differ.
 func (e *VulnerableVersionExecutor) matchAdvisories(endpoint, name, version string) []attack.Finding {
 	parsed := vvParseVersion(version)
+	if strings.EqualFold(name, "secure-filesystem-server") && parsed != nil &&
+		vvCompare(parsed, vvParseVersion("0.2.0")) == 0 {
+		return []attack.Finding{e.staticFilesystemVersionFinding(endpoint)}
+	}
 
 	var findings []attack.Finding
 	var unverifiableRefs []string
@@ -319,6 +336,22 @@ func (e *VulnerableVersionExecutor) matchAdvisories(endpoint, name, version stri
 		return []attack.Finding{e.unverifiableFinding(endpoint, matchedName, strings.Join(unverifiableRefs, ", "), "unverifiable:"+matchedName)}
 	}
 	return findings
+}
+
+func (e *VulnerableVersionExecutor) staticFilesystemVersionFinding(endpoint string) attack.Finding {
+	const advisory = "GHSA-rppc-7pwm-qf4p"
+	return attack.Finding{
+		RuleID:         e.rule.ID,
+		RuleName:       e.rule.Name,
+		Severity:       "low",
+		Confidence:     attack.RiskIndicator,
+		Title:          "Filesystem server reports a static version that cannot identify its package release",
+		Description:    "The reference filesystem server's older date-based packages can report serverInfo.version 0.2.0. That value cannot establish whether the installed package is affected by " + advisory + ".",
+		Evidence:       "endpoint: " + endpoint + "\nserverInfo.name: matched secure-filesystem-server\nserverInfo.version: 0.2.0 (static)\nrelated advisory: " + advisory,
+		Remediation:    "Check the installed @modelcontextprotocol/server-filesystem package version. If affected, install 2.5.0 or later explicitly; package managers may rank date-based versions above 2.5.0.",
+		TargetURL:      endpoint,
+		FingerprintKey: "unmapped:secure-filesystem-server",
+	}
 }
 
 func (e *VulnerableVersionExecutor) finding(endpoint, version string, adv vvAdvisory) attack.Finding {
