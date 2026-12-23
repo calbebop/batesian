@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2agrpc/v1"
@@ -53,6 +54,50 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 	}
 	if req == nil || !f.validTenant(req.Tenant, who) || req.Message == nil || len(req.Message.Parts) == 0 {
 		return nil, a2a.ErrInvalidParams
+	}
+	if strings.HasPrefix(f.mode, "push-callback-") && req.Message.TaskID != "" {
+		f.mu.Lock()
+		task := f.tasks[req.Message.TaskID]
+		var configs []a2a.PushConfig
+		for _, config := range f.pushConfigs[req.Message.TaskID] {
+			configs = append(configs, *config)
+		}
+		f.mu.Unlock()
+		if task == nil || req.Message.ContextID != task.ContextID {
+			return nil, a2a.ErrTaskNotFound
+		}
+		for _, config := range configs {
+			control := strings.HasPrefix(config.ID, "control-")
+			if f.mode == "push-callback-no-control" && control ||
+				f.mode == "push-callback-no-probe" && !control {
+				continue
+			}
+			body := map[string]any{"statusUpdate": map[string]string{"taskId": string(task.ID)}}
+			if f.mode == "push-callback-wrong-task" {
+				body = map[string]any{"statusUpdate": map[string]string{"taskId": "unrelated-task"}}
+			}
+			payload, _ := json.Marshal(body)
+			request, err := http.NewRequest(http.MethodPost, config.URL, strings.NewReader(string(payload)))
+			if err != nil {
+				return nil, err
+			}
+			request.Header.Set("Content-Type", "application/json")
+			if config.Auth != nil {
+				switch f.mode {
+				case "push-callback-secure":
+					request.Header.Set("Authorization", "Bearer "+config.Auth.Credentials)
+				case "push-callback-wrong":
+					request.Header.Set("Authorization", "Bearer wrong-credential")
+				}
+			}
+			response, err := (&http.Client{Timeout: 2 * time.Second}).Do(request)
+			if err != nil {
+				return nil, err
+			}
+			_ = response.Body.Close()
+		}
+		copy := *task
+		return &copy, nil
 	}
 	if strings.HasPrefix(f.mode, "subscribe-later-") && req.Message.TaskID != "" {
 		f.mu.Lock()
@@ -125,6 +170,9 @@ func (f *grpcTaskFixture) GetTask(ctx context.Context, req *a2a.GetTaskRequest) 
 	}
 	if f.mode == "redacted-owner" && who == "A" && owner == "A" {
 		copy.History = []*a2a.Message{a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("redacted"))}
+	}
+	if f.mode == "push-callback-no-task-marker" {
+		copy.History = nil
 	}
 	return &copy, nil
 }
