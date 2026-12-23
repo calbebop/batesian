@@ -1,0 +1,36 @@
+id: a2a-grpc-push-callback-auth-001
+info:
+  name: A2A gRPC Push Notification Missing Webhook Authentication
+  author: batesian
+  severity: high
+  description: |
+    Opt-in A2A v1.0 gRPC check for push callback credentials. Requires an
+    explicitly configured gRPC target, an authenticated principal, a matching
+    Agent Card interface, and a local callback listener. It creates a disposable
+    task, confirms its marked readback and delivery to a plain callback, then
+    checks a second callback
+    whose registered configuration contains a Bearer credential.
+
+    A missing or incorrect credential on a task-matched callback is reported
+    only after the delivery control succeeds. Missing callbacks, mismatched
+    configuration readback, and external OOB collectors are not tested. The
+    rule attempts to delete both push configurations after readback. The task
+    may remain because A2A has no task deletion operation.
+  references:
+    - https://a2a-protocol.org/v1.0.1/specification/
+    - https://cwe.mitre.org/data/definitions/345.html
+  tags:
+    - a2a
+    - grpc
+    - push-notifications
+    - webhooks
+    - authenticity
+    - cwe-345
+attack:
+  protocol: a2a
+  type: a2a-grpc-push-callback-auth
+remediation: |
+  Send the configured authentication credentials on every push notification.
+  For Bearer authentication, use the Authorization header with the exact
+  configured credential. Receivers should verify the task ID and reject
+  callbacks without valid credentials.

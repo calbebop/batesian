@@ -20,7 +20,7 @@ The recording uses a deliberately vulnerable local fixture. Recreate it with `./
 
 ## Highlights
 
-- **69 bundled rules:** 25 A2A and 44 MCP checks focused on protocol-specific weaknesses.
+- **70 bundled rules:** 26 A2A and 44 MCP checks focused on protocol-specific weaknesses.
 - **Active verification:** rules evaluate live responses, state transitions, and out-of-band callbacks instead of relying on banners or static heuristics.
 - **Evidence-aware results:** confirmed behavior is separated from indicators that require manual validation.
 - **Honest coverage:** skipped, unsupported, and errored rules remain visible instead of being reported as clean.
@@ -87,7 +87,7 @@ batesian scan --target https://agent.example.com \
 
 ## Coverage
 
-The bundled catalogs contain [25 A2A rules](docs/rules-a2a.md) and [44 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
+The bundled catalogs contain [26 A2A rules](docs/rules-a2a.md) and [44 MCP rules](docs/rules-mcp.md). Every descriptor maps to compiled attack logic, CWE references, and remediation guidance.
 
 | Area | Examples |
 | --- | --- |
@@ -252,10 +252,12 @@ access subcheck may still be reported when another subcheck is incomplete.
 ## Safe operation
 
 The opt-in A2A gRPC rules test task access and push-config isolation using two
-configured principals, plus extended-card authentication using a valid bearer token. Set
+configured principals, extended-card authentication using a valid bearer token,
+and push callback authentication using one authenticated principal and a local
+listener. Set
 `--a2a-grpc-target grpcs://host:port` to the card-advertised address, or add
 `a2a_grpc_target` beside `target` in the config. Plaintext `grpc://` is limited
-to loopback. The push-config probe creates disposable tasks and callbacks.
+to loopback. The push probes create disposable tasks and callbacks.
 Other A2A rules use JSON-RPC or HTTP+JSON; see the
 [binding assessment](docs/protocol-coverage.md#a2a-grpc-assessment) for limits.
 

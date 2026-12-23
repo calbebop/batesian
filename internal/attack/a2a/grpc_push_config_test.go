@@ -48,6 +48,9 @@ func (f *grpcTaskFixture) CreateTaskPushConfig(ctx context.Context, req *a2a.Pus
 		f.pushConfigs[req.TaskID] = make(map[string]*a2a.PushConfig)
 	}
 	copy := *req
+	if f.mode == "push-callback-dropped-auth" {
+		copy.Auth = nil
+	}
 	if f.mode == "push-write-ack" && grpcFixturePrincipal(ctx) != owner {
 		return &copy, nil
 	}

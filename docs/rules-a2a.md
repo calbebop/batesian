@@ -1,6 +1,6 @@
 # A2A Attack Rules
 
-Batesian ships **25 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
+Batesian ships **26 rules** targeting the [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/).
 Every rule is an active probe: it sends crafted protocol traffic and judges the
 server's actual response. Rules are deliberately scoped to A2A-specific semantics
 (agent cards, JWS card signatures, tasks/contexts, push notifications, peer
@@ -94,10 +94,11 @@ evidence. A card rule with no card has nothing to say either way.
 
 ### Rules that need a task first
 
-Fourteen rules cannot say anything until they have created a task: `a2a-task-idor-001`,
+Fifteen rules cannot say anything until they have created a task: `a2a-task-idor-001`,
 `a2a-push-ssrf-001`, `a2a-session-smuggle-001`, `a2a-context-fixation-001`,
 `a2a-delegation-integrity-001`, `a2a-multitenant-isolation-001`,
 `a2a-grpc-task-access-001`, `a2a-grpc-push-config-001`,
+`a2a-grpc-push-callback-auth-001`,
 `a2a-push-binding-001`, `a2a-push-lifecycle-001`, `a2a-subscription-scope-001`,
 `a2a-task-cancel-idor-001`,
 `a2a-task-enumeration-001` and `a2a-push-callback-auth-001`.
@@ -134,6 +135,7 @@ report them not tested against a secured agent, and say so.
 | `a2a-multitenant-isolation-001` | [Multi-Tenant Task Isolation Breach](#a2a-multitenant-isolation-001) | High | confirmed | CWE-639 |
 | `a2a-grpc-task-access-001` | [gRPC Cross-Tenant Task Disclosure](#a2a-grpc-task-access-001) | High / Medium | confirmed / indicator | CWE-639 |
 | `a2a-grpc-push-config-001` | [gRPC Push Config Isolation](#a2a-grpc-push-config-001) | High | indicator / policy-confirmed | CWE-639 |
+| `a2a-grpc-push-callback-auth-001` | [gRPC Push Callback Authentication](#a2a-grpc-push-callback-auth-001) | High | confirmed | CWE-345 |
 | `a2a-delegation-integrity-001` | [Delegation Chain-of-Custody Break](#a2a-delegation-integrity-001) | High | confirmed | CWE-863 |
 | `a2a-context-fixation-001` | [Context ID Fixation](#a2a-context-fixation-001) | High | confirmed | CWE-384 |
 | `a2a-card-trust-001` | [Agent Card Trust Consistency and Cache Policy](#a2a-card-trust-001) | High / Medium / Low | indicator | CWE-345 |
@@ -519,6 +521,27 @@ cleanup status. Tasks cannot be deleted through A2A and remain on the target.
 Use disposable test principals and tasks. Findings omit callback URLs, tokens,
 and task and config IDs. Single scoped routes, unsupported push operations,
 public tasks, and ambiguous readbacks remain incomplete.
+
+---
+
+### a2a-grpc-push-callback-auth-001
+
+**gRPC Push Callback Authentication** | Severity: High | confirmed | CWE-345
+
+This opt-in v1.0 rule requires `--a2a-grpc-target`, an authenticated principal
+(`--token` or the first configured principal), a matching card interface with
+`capabilities.pushNotifications: true`, and a local callback listener. It creates
+one disposable task, confirms its marked readback, then registers a plain
+delivery control and a second callback
+with a generated Bearer credential, then sends a marked task update. Both push
+configs must match owner readback before delivery is tested.
+
+A task-matched control callback must arrive before a missing or wrong Bearer
+credential on the second callback becomes a finding. Missing callbacks or
+unconfirmed registration are inconclusive. External OOB collectors are not
+supported because the rule cannot observe the delivery control through them.
+The rule attempts to delete both configs and records cleanup status. The task
+may remain. Callback URLs, task IDs, and credentials are omitted from findings.
 
 ---
 
