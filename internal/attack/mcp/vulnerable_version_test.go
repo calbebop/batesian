@@ -216,6 +216,16 @@ func TestVV_OmitsReportedVersionSuffix(t *testing.T) {
 }
 
 func TestVV_ReferenceServerAdvisoryRanges(t *testing.T) {
+	newRefs := map[string]bool{
+		"GHSA-rppc-7pwm-qf4p": true, "GHSA-3vc8-qc33-7g2j": true,
+		"GHSA-74fx-4rhc-wgcp": true, "GHSA-v9mf-5f74-gfqh": true,
+		"GHSA-wvx6-97c6-mr3g": true, "GHSA-xchx-7969-4mm4": true,
+		"GHSA-6ffx-f875-85xq": true, "GHSA-72p8-6x4x-6673": true,
+		"GHSA-8qfg-5898-h84g": true, "GHSA-669j-gr7x-36h5": true,
+		"GHSA-3xw7-4r9f-3qf8": true, "GHSA-8hv3-6wmw-hg7m": true,
+		"GHSA-ggc4-rvqq-2xjh": true, "GHSA-m4f6-xq5r-g74q": true,
+		"GHSA-hv7x-73r7-c6pf": true,
+	}
 	cases := []struct {
 		name, version string
 		refs          []string
@@ -291,7 +301,7 @@ func TestVV_ReferenceServerAdvisoryRanges(t *testing.T) {
 			}
 			var priorFindings []attack.Finding
 			for _, finding := range findings {
-				if finding.FingerprintKey != "GHSA-rppc-7pwm-qf4p" && finding.FingerprintKey != "GHSA-3vc8-qc33-7g2j" {
+				if !newRefs[finding.FingerprintKey] {
 					priorFindings = append(priorFindings, finding)
 				}
 			}
@@ -364,7 +374,7 @@ func TestVV_UnrecognizedVersionSuffixIsUnverifiable(t *testing.T) {
 	defer ts.Close()
 	findings, err := runVV(t, ts)
 	if err != nil || len(findings) != 1 || findings[0].Severity != "low" ||
-		strings.Count(findings[0].Evidence, "GHSA-") != 8 ||
+		strings.Count(findings[0].Evidence, "GHSA-") != 13 ||
 		!strings.Contains(findings[0].Evidence, "GHSA-rq2p-q7c4-6g27") {
 		t.Fatalf("findings=%+v err=%v", findings, err)
 	}
@@ -408,6 +418,94 @@ func TestVV_DecemberAdvisoryRanges(t *testing.T) {
 			}
 			if matched != tc.want {
 				t.Fatalf("advisory match=%v, want %v: %+v", matched, tc.want, findings)
+			}
+		})
+	}
+}
+
+func TestVV_DecemberReferenceServerAdvisories(t *testing.T) {
+	newRefs := map[string]bool{
+		"GHSA-74fx-4rhc-wgcp": true, "GHSA-v9mf-5f74-gfqh": true,
+		"GHSA-wvx6-97c6-mr3g": true, "GHSA-xchx-7969-4mm4": true,
+		"GHSA-6ffx-f875-85xq": true, "GHSA-72p8-6x4x-6673": true,
+		"GHSA-8qfg-5898-h84g": true, "GHSA-669j-gr7x-36h5": true,
+		"GHSA-3xw7-4r9f-3qf8": true, "GHSA-8hv3-6wmw-hg7m": true,
+		"GHSA-ggc4-rvqq-2xjh": true, "GHSA-m4f6-xq5r-g74q": true,
+		"GHSA-hv7x-73r7-c6pf": true,
+	}
+	severities := map[string]string{
+		"GHSA-74fx-4rhc-wgcp": "high", "GHSA-v9mf-5f74-gfqh": "medium",
+		"GHSA-wvx6-97c6-mr3g": "medium", "GHSA-xchx-7969-4mm4": "medium",
+		"GHSA-6ffx-f875-85xq": "low", "GHSA-72p8-6x4x-6673": "medium",
+		"GHSA-8qfg-5898-h84g": "low", "GHSA-669j-gr7x-36h5": "medium",
+		"GHSA-3xw7-4r9f-3qf8": "medium", "GHSA-8hv3-6wmw-hg7m": "medium",
+		"GHSA-ggc4-rvqq-2xjh": "low", "GHSA-m4f6-xq5r-g74q": "low",
+		"GHSA-hv7x-73r7-c6pf": "low",
+	}
+	for _, tc := range []struct {
+		name, version string
+		fixed         map[string]string
+	}{
+		{"secure-filesystem-server", "2.2.3", map[string]string{
+			"GHSA-v9mf-5f74-gfqh": "2.4.2", "GHSA-6ffx-f875-85xq": "2.4.2",
+		}},
+		{"secure-filesystem-server", "2.3.0", map[string]string{
+			"GHSA-74fx-4rhc-wgcp": "2.4.2", "GHSA-v9mf-5f74-gfqh": "2.4.2",
+			"GHSA-wvx6-97c6-mr3g": "2.4.2", "GHSA-xchx-7969-4mm4": "2.4.2",
+			"GHSA-6ffx-f875-85xq": "2.4.2",
+		}},
+		{"secure-filesystem-server", "2.4.2", map[string]string{
+			"GHSA-xchx-7969-4mm4": "2.4.3",
+		}},
+		{"secure-filesystem-server", "2.4.3", nil},
+		{"memory-server", "2.2.2", map[string]string{
+			"GHSA-72p8-6x4x-6673": "2.2.3", "GHSA-8qfg-5898-h84g": "2.2.3",
+		}},
+		{"memory-server", "2.2.3", nil},
+		{"mcp-servers/everything", "2.4.0", map[string]string{
+			"GHSA-669j-gr7x-36h5": "2.4.1",
+		}},
+		{"mcp-servers/everything", "2.4.1", nil},
+		{"mcp-fetch", "2026.12.4", map[string]string{
+			"GHSA-3xw7-4r9f-3qf8": "2026.12.5", "GHSA-8hv3-6wmw-hg7m": "2026.12.5",
+			"GHSA-ggc4-rvqq-2xjh": "2026.12.5", "GHSA-m4f6-xq5r-g74q": "2026.12.5",
+			"GHSA-hv7x-73r7-c6pf": "2026.12.11",
+		}},
+		{"mcp-fetch", "2026.12.5", map[string]string{
+			"GHSA-3xw7-4r9f-3qf8": "2026.12.11", "GHSA-hv7x-73r7-c6pf": "2026.12.11",
+		}},
+		{"mcp-fetch", "2026.12.11", nil},
+	} {
+		t.Run(tc.name+"/"+tc.version, func(t *testing.T) {
+			ts := vvServer(tc.name, tc.version)
+			defer ts.Close()
+			findings, err := runVV(t, ts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for _, finding := range findings {
+				ref := finding.FingerprintKey
+				if !newRefs[ref] {
+					continue
+				}
+				fixed, wanted := tc.fixed[ref]
+				severity := severities[ref]
+				if ref == "GHSA-3xw7-4r9f-3qf8" && tc.version == "2026.12.5" {
+					severity = "low"
+				}
+				if !wanted || seen[ref] || finding.Confidence != attack.RiskIndicator ||
+					finding.Severity != severity ||
+					!strings.Contains(finding.Remediation, fixed) {
+					t.Fatalf("unexpected advisory finding: %+v", finding)
+				}
+				if ref == "GHSA-xchx-7969-4mm4" && !strings.Contains(finding.Remediation, "--read-only-dir") {
+					t.Fatalf("missing read-only condition: %+v", finding)
+				}
+				seen[ref] = true
+			}
+			if len(seen) != len(tc.fixed) {
+				t.Fatalf("matched %v, want %v", seen, tc.fixed)
 			}
 		})
 	}

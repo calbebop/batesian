@@ -195,6 +195,41 @@ var vvTable = []vvAdvisory{
 		note: "Date-based releases may report a static server version; verify the installed package before treating a missing match as patched.",
 	},
 	{
+		key: "secure-filesystem-server", affected: ">=2.3.0 <2.4.2", severity: "high",
+		title: "reference filesystem server read-only directory bypass on case-insensitive Linux mounts",
+		refs:  "GHSA-74fx-4rhc-wgcp", fixed: "2.4.2", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "This requires --read-only-dir on a case-insensitive Linux mount.",
+	},
+	{
+		key: "secure-filesystem-server", affected: ">=1.0.0 <2.4.2", severity: "medium",
+		title: "reference filesystem server non-UTF-8 allowed-directory path confusion",
+		refs:  "GHSA-v9mf-5f74-gfqh", fixed: "2.4.2", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "This requires an allowed directory with a non-UTF-8 path.",
+	},
+	{
+		key: "secure-filesystem-server", affected: ">=2.3.0 <2.4.2", severity: "medium",
+		title: "reference filesystem server read-only directory move bypass",
+		refs:  "GHSA-wvx6-97c6-mr3g", fixed: "2.4.2", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "This requires --read-only-dir and an intermediate symlink.",
+	},
+	{
+		key: "secure-filesystem-server", affected: ">=2.3.0 <2.4.2", severity: "medium",
+		title: "reference filesystem server read-only directory create race",
+		refs:  "GHSA-xchx-7969-4mm4", fixed: "2.4.2", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "This requires --read-only-dir and a concurrent actor that can swap a directory.",
+	},
+	{
+		key: "secure-filesystem-server", affected: ">=2.4.2 <2.4.3", severity: "medium",
+		title: "reference filesystem server remaining read-only directory write race",
+		refs:  "GHSA-xchx-7969-4mm4", fixed: "2.4.3", pkg: "@modelcontextprotocol/server-filesystem",
+		note: "This requires --read-only-dir. The 2.4.2 fix left a directory-rename path open; verify local write access.",
+	},
+	{
+		key: "secure-filesystem-server", affected: ">=1.0.0 <2.4.2", severity: "low",
+		title: "reference filesystem server symlink error path disclosure",
+		refs:  "GHSA-6ffx-f875-85xq", fixed: "2.4.2", pkg: "@modelcontextprotocol/server-filesystem",
+	},
+	{
 		key:      "memory-server",
 		affected: ">=1.0.0 <2.2.2", severity: "low",
 		title: "reference memory server temporary file permission race",
@@ -202,10 +237,28 @@ var vvTable = []vvAdvisory{
 		note: "This requires Linux and a local actor with write access to the shared graph directory.",
 	},
 	{
+		key: "memory-server", affected: ">=1.0.0 <2.2.3", severity: "medium",
+		title: "reference memory server graph-file symlink disclosure",
+		refs:  "GHSA-72p8-6x4x-6673", fixed: "2.2.3", pkg: "@modelcontextprotocol/server-memory",
+		note: "This requires a planted symlink at the memory file path.",
+	},
+	{
+		key: "memory-server", affected: ">=1.0.0 <2.2.3", severity: "low",
+		title: "reference memory server lock symlink race",
+		refs:  "GHSA-8qfg-5898-h84g", fixed: "2.2.3", pkg: "@modelcontextprotocol/server-memory",
+		note: "This requires a concurrent actor with write access to the lock directory.",
+	},
+	{
 		key:      "mcp-servers/everything",
 		affected: ">=1.0.0 <2.3.1 || >=2026.1.14 <=2026.8.31", severity: "low",
 		title: "reference everything server NAT64 SSRF guard gap",
 		refs:  "GHSA-38j4-j742-j7r3", fixed: "2.3.1", pkg: "@modelcontextprotocol/server-everything",
+	},
+	{
+		key: "mcp-servers/everything", affected: ">=1.0.0 <2.4.1", severity: "medium",
+		title: "reference everything server one-byte chunk memory exhaustion",
+		refs:  "GHSA-669j-gr7x-36h5", fixed: "2.4.1", pkg: "@modelcontextprotocol/server-everything",
+		note: "This requires use of gzip-file-as-resource against an attacker-controlled HTTP response.",
 	},
 	{
 		key:      "mcp-fetch",
@@ -243,6 +296,38 @@ var vvTable = []vvAdvisory{
 		title: "reference fetch server robots path separator bypass",
 		refs:  "GHSA-g7v6-hfx3-8rv6", fixed: "2026.11.27", pkg: "mcp-server-fetch",
 		note: "This requires an origin that treats backslashes as separators or discards semicolon path parameters.",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference fetch server page conversion memory exhaustion",
+		refs:  "GHSA-3xw7-4r9f-3qf8", fixed: "2026.12.5", pkg: "mcp-server-fetch",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.12.5 <2026.12.11", severity: "low",
+		title: "reference fetch server remaining page conversion resource limits",
+		refs:  "GHSA-3xw7-4r9f-3qf8", fixed: "2026.12.11", pkg: "mcp-server-fetch",
+		note: "The 2026.12.5 fix left deadline and process-limit gaps addressed in 2026.12.11.",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference fetch server robots group memory exhaustion",
+		refs:  "GHSA-8hv3-6wmw-hg7m", fixed: "2026.12.5", pkg: "mcp-server-fetch",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <2026.12.5", severity: "low",
+		title: "reference fetch server robots BOM bypass",
+		refs:  "GHSA-ggc4-rvqq-2xjh", fixed: "2026.12.5", pkg: "mcp-server-fetch",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <2026.12.5", severity: "low",
+		title: "reference fetch server punycode charset hang",
+		refs:  "GHSA-m4f6-xq5r-g74q", fixed: "2026.12.5", pkg: "mcp-server-fetch",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <2026.12.11", severity: "low",
+		title: "reference fetch server uncapped compressed response",
+		refs:  "GHSA-hv7x-73r7-c6pf", fixed: "2026.12.11", pkg: "mcp-server-fetch",
+		note: "This requires a streaming compressed response that produces little decoded output.",
 	},
 }
 

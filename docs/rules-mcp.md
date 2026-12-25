@@ -1577,19 +1577,39 @@ Findings omit raw server names and version suffixes.
 - **secure-filesystem-server** >=1.0.0 <2.4.0 - directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.0)
 - **secure-filesystem-server** >=2.4.0 <2.4.1 - remaining Windows directory listing race (GHSA-rq2p-q7c4-6g27; fixed in 2.4.1)
 - **secure-filesystem-server** >=1.0.0 <2.5.0 or >=2025.7.29 <=2026.8.31 - quadratic `read_text_file` head or tail processing (GHSA-rppc-7pwm-qf4p; fixed in 2.5.0)
+- **secure-filesystem-server** >=2.3.0 <2.4.2 - `--read-only-dir` bypass on case-insensitive Linux mounts (GHSA-74fx-4rhc-wgcp; fixed in 2.4.2)
+- **secure-filesystem-server** >=1.0.0 <2.4.2 - non-UTF-8 allowed-directory path confusion (GHSA-v9mf-5f74-gfqh; fixed in 2.4.2)
+- **secure-filesystem-server** >=2.3.0 <2.4.2 - `--read-only-dir` move through an intermediate symlink (GHSA-wvx6-97c6-mr3g; fixed in 2.4.2)
+- **secure-filesystem-server** >=2.3.0 <2.4.2 - `--read-only-dir` create race (GHSA-xchx-7969-4mm4; fixed in 2.4.2)
+- **secure-filesystem-server** >=2.4.2 <2.4.3 - remaining `--read-only-dir` rename race (GHSA-xchx-7969-4mm4; fixed in 2.4.3)
+- **secure-filesystem-server** >=1.0.0 <2.4.2 - symlink error path disclosure (GHSA-6ffx-f875-85xq; fixed in 2.4.2)
 - **memory-server** >=1.0.0 <2.2.2 - temporary file permission race on Linux with a local actor (GHSA-48j5-hj63-c82c; fixed in 2.2.2)
+- **memory-server** >=1.0.0 <2.2.3 - graph-file symlink disclosure (GHSA-72p8-6x4x-6673; fixed in 2.2.3)
+- **memory-server** >=1.0.0 <2.2.3 - lock symlink race (GHSA-8qfg-5898-h84g; fixed in 2.2.3)
 - **mcp-servers/everything** >=1.0.0 <2.3.1 or >=2026.1.14 <=2026.8.31 - NAT64 SSRF guard gap in `gzip-file-as-resource` (GHSA-38j4-j742-j7r3; fixed in 2.3.1)
+- **mcp-servers/everything** >=1.0.0 <2.4.1 - one-byte gzip chunk memory exhaustion (GHSA-669j-gr7x-36h5; fixed in 2.4.1)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - IDNA private-address guard bypass (GHSA-v38p-wf49-hx2j; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - robots.txt redirect bypass (GHSA-3jqg-r5pp-rmp2; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <=2026.10.19 - NAT64 private-address guard bypass (GHSA-66qx-2266-pmj6; fixed in 2026.10.24)
 - **mcp-fetch** >=2026.10.10 <2026.11.11 - IPv6 site-local guard gap (GHSA-3rxj-6jhw-qfv7; fixed in 2026.11.11)
 - **mcp-fetch** >=2026.10.10 <2026.11.11 - robots path canonicalization bypass (GHSA-f9hh-cmx9-2f23; fixed in 2026.11.11)
 - **mcp-fetch** >=2026.10.10 <2026.11.27 - robots path separator and parameter bypass on affected origins (GHSA-g7v6-hfx3-8rv6; fixed in 2026.11.27)
+- **mcp-fetch** >=2026.10.10 <2026.12.5 - HTML conversion memory exhaustion (GHSA-3xw7-4r9f-3qf8; fixed in 2026.12.5)
+- **mcp-fetch** >=2026.12.5 <2026.12.11 - remaining conversion resource limits (GHSA-3xw7-4r9f-3qf8; fixed in 2026.12.11)
+- **mcp-fetch** >=2026.10.10 <2026.12.5 - robots User-agent group memory exhaustion (GHSA-8hv3-6wmw-hg7m; fixed in 2026.12.5)
+- **mcp-fetch** >=2026.10.10 <2026.12.5 - robots UTF-8 BOM bypass (GHSA-ggc4-rvqq-2xjh; fixed in 2026.12.5)
+- **mcp-fetch** >=2026.10.10 <2026.12.5 - punycode charset hang (GHSA-m4f6-xq5r-g74q; fixed in 2026.12.5)
+- **mcp-fetch** >=2026.10.10 <2026.12.11 - compressed response raw-byte cap bypass (GHSA-hv7x-73r7-c6pf; fixed in 2026.12.11)
 
 The `mcp-remote` client, Inspector and MCPJam control interfaces, and older Git
 server releases cannot be identified by a target MCP handshake. The
 `mcp-atlassian` handshake does not reliably report its package version. Check
 installed packages and the relevant control interfaces separately.
+
+The [2026.12.11 Git release](https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0)
+adopted a trusted-repository model and removed protections covered by some
+earlier advisories. Treat a clean version scan as insufficient evidence that an
+untrusted repository is safe to open with that server.
 
 The filesystem, memory, Everything, fetch, `mcp-git`, and `serena` names match exactly.
 Bounds within a range must all match; Everything has two alternative release
@@ -1603,9 +1623,12 @@ Verify installed packages directly when the handshake does not identify them.
 
 The newer filesystem and memory races need a competing local process; routine
 scans do not attempt them. The 2.4.0 filesystem follow-on indicator applies only
-to Windows, which server metadata cannot establish. The Git advisories require
-an untrusted repository; Batesian does not invoke Git tools. The fetch
-advisories need controlled network or origin fixtures. The opt-in robots probe
+to Windows, which server metadata cannot establish. The older Git advisories
+depend on repository trust and configuration; Batesian does not invoke Git tools. The fetch
+advisories need controlled network or origin fixtures. The read-only directory
+indicators require `--read-only-dir`; that option was introduced in 2.3.0. The
+2.4.2 filesystem and 2026.12.5 Fetch patches left narrower gaps addressed in
+2.4.3 and 2026.12.11, respectively. The opt-in robots probe
 tests selected backslash and path-parameter variants only when the owned origin
 serves the same canary through each path.
 The separate redirect probe tests robots enforcement on a same-origin redirect.
