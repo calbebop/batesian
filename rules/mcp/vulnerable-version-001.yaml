@@ -69,10 +69,26 @@ info:
                                     (GHSA-rq2p-q7c4-6g27 follow-on; fixed in 2.4.1)
       - secure-filesystem-server >=1.0.0 <2.5.0 or >=2025.7.29 <=2026.8.31
                                     (GHSA-rppc-7pwm-qf4p; fixed in 2.5.0)
+      - secure-filesystem-server >=2.3.0 <2.4.2
+                                    (GHSA-74fx-4rhc-wgcp; fixed in 2.4.2)
+      - secure-filesystem-server >=1.0.0 <2.4.2
+                                    (GHSA-v9mf-5f74-gfqh; fixed in 2.4.2)
+      - secure-filesystem-server >=2.3.0 <2.4.2
+                                    (GHSA-wvx6-97c6-mr3g; fixed in 2.4.2)
+      - secure-filesystem-server >=2.3.0 <2.4.2, then >=2.4.2 <2.4.3
+                                    (GHSA-xchx-7969-4mm4; follow-on fixed in 2.4.3)
+      - secure-filesystem-server >=1.0.0 <2.4.2
+                                    (GHSA-6ffx-f875-85xq; fixed in 2.4.2)
       - memory-server >=1.0.0 <2.2.2
                                     (GHSA-48j5-hj63-c82c; fixed in 2.2.2)
+      - memory-server >=1.0.0 <2.2.3
+                                    (GHSA-72p8-6x4x-6673; fixed in 2.2.3)
+      - memory-server >=1.0.0 <2.2.3
+                                    (GHSA-8qfg-5898-h84g; fixed in 2.2.3)
       - mcp-servers/everything >=1.0.0 <2.3.1 or
         >=2026.1.14 <=2026.8.31 (GHSA-38j4-j742-j7r3; fixed in 2.3.1)
+      - mcp-servers/everything >=1.0.0 <2.4.1
+                                    (GHSA-669j-gr7x-36h5; fixed in 2.4.1)
       - mcp-fetch >=2026.10.10 <=2026.10.19
                                     (GHSA-v38p-wf49-hx2j; fixed in 2026.10.24)
       - mcp-fetch >=2026.10.10 <=2026.10.19
@@ -85,6 +101,16 @@ info:
                                     (GHSA-f9hh-cmx9-2f23; fixed in 2026.11.11)
       - mcp-fetch >=2026.10.10 <2026.11.27
                                     (GHSA-g7v6-hfx3-8rv6; fixed in 2026.11.27)
+      - mcp-fetch >=2026.10.10 <2026.12.5, then >=2026.12.5 <2026.12.11
+                                    (GHSA-3xw7-4r9f-3qf8; follow-on fixed in 2026.12.11)
+      - mcp-fetch >=2026.10.10 <2026.12.5
+                                    (GHSA-8hv3-6wmw-hg7m; fixed in 2026.12.5)
+      - mcp-fetch >=2026.10.10 <2026.12.5
+                                    (GHSA-ggc4-rvqq-2xjh; fixed in 2026.12.5)
+      - mcp-fetch >=2026.10.10 <2026.12.5
+                                    (GHSA-m4f6-xq5r-g74q; fixed in 2026.12.5)
+      - mcp-fetch >=2026.10.10 <2026.12.11
+                                    (GHSA-hv7x-73r7-c6pf; fixed in 2026.12.11)
 
     Every finding is an INDICATOR. The version is self-reported and trivially
     spoofed, and matching a range does not prove the vulnerable code path is
@@ -136,14 +162,27 @@ info:
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-7m4x-rv66-mxhh
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-rq2p-q7c4-6g27
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-rppc-7pwm-qf4p
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-74fx-4rhc-wgcp
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-v9mf-5f74-gfqh
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-wvx6-97c6-mr3g
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-xchx-7969-4mm4
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-6ffx-f875-85xq
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-48j5-hj63-c82c
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-72p8-6x4x-6673
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-8qfg-5898-h84g
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-38j4-j742-j7r3
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-669j-gr7x-36h5
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-v38p-wf49-hx2j
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3jqg-r5pp-rmp2
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-66qx-2266-pmj6
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3rxj-6jhw-qfv7
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f9hh-cmx9-2f23
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-g7v6-hfx3-8rv6
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3xw7-4r9f-3qf8
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-8hv3-6wmw-hg7m
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-ggc4-rvqq-2xjh
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-m4f6-xq5r-g74q
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-hv7x-73r7-c6pf
     - https://cwe.mitre.org/data/definitions/1104.html
 
   tags:
