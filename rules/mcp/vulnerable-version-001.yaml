@@ -48,6 +48,8 @@ info:
                                     (GHSA-5pwg-5xfw-x322; fixed in 2026.11.27)
       - mcp-git >=2026.11.4 <2026.11.27
                                     (GHSA-qf89-h82f-h5r5; fixed in 2026.11.27)
+      - mcp-git >=2026.11.4 <2026.12.18
+                                    (GHSA-3vc8-qc33-7g2j; fixed in 2026.12.18)
       - serena <1.5.2               (CVE-2026-49471)
       - secure-filesystem-server >=1.0.0 <2.0.1
                                     (GHSA-7rgq-gccq-qphx; fixed in 2.0.1)
@@ -65,6 +67,8 @@ info:
                                     (GHSA-rq2p-q7c4-6g27; fixed in 2.4.0)
       - secure-filesystem-server >=2.4.0 <2.4.1 on Windows
                                     (GHSA-rq2p-q7c4-6g27 follow-on; fixed in 2.4.1)
+      - secure-filesystem-server >=1.0.0 <2.5.0 or >=2025.7.29 <=2026.8.31
+                                    (GHSA-rppc-7pwm-qf4p; fixed in 2.5.0)
       - memory-server >=1.0.0 <2.2.2
                                     (GHSA-48j5-hj63-c82c; fixed in 2.2.2)
       - mcp-servers/everything >=1.0.0 <2.3.1 or
@@ -88,10 +92,12 @@ info:
     operator verifies against the actual patch. A supplied bearer token is used
     for read-only inventory when the endpoint is protected.
 
-    Earlier filesystem releases report a static 0.2.0 server version, and
-    earlier mcp-fetch and mcp-server-git releases may report the MCP SDK
-    version. Those values cannot identify the installed package release. The
-    inventory entries start where the reference servers report package versions.
+    Older date-based filesystem packages may report a static 0.2.0 server
+    version. That value yields one low inventory lead because it cannot identify
+    the installed release. An explicit date-based package version from
+    2025.7.29 through 2026.8.31 matches the advisory.
+    Earlier mcp-fetch and mcp-server-git releases may report the MCP SDK
+    version; those values cannot identify the installed package release.
 
     Client helpers and inspector control planes are outside serverInfo version
     matching. The mcp-atlassian handshake does not reliably report its package
@@ -123,11 +129,13 @@ info:
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f33v-89w7-f9vc
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-5pwg-5xfw-x322
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-qf89-h82f-h5r5
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3vc8-qc33-7g2j
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-4gxg-m5jx-9j57
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-53mr-w429-c597
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-p9cv-8g75-4xcg
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-7m4x-rv66-mxhh
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-rq2p-q7c4-6g27
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-rppc-7pwm-qf4p
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-48j5-hj63-c82c
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-38j4-j742-j7r3
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-v38p-wf49-hx2j

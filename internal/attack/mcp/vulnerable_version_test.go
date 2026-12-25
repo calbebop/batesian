@@ -79,7 +79,7 @@ func TestVV_VulnerableGitFires(t *testing.T) {
 
 // TestVV_PatchedSilent: same product at the patched version.
 func TestVV_PatchedSilent(t *testing.T) {
-	ts := vvServer("mcp-git", "2026.11.27")
+	ts := vvServer("mcp-git", "2026.12.18")
 	defer ts.Close()
 
 	findings, err := runVV(t, ts)
@@ -224,7 +224,6 @@ func TestVV_ReferenceServerAdvisoryRanges(t *testing.T) {
 		{"secure-filesystem-server", "2025.8.21", nil},
 		{"secure-filesystem-server", "2026.8.31", nil},
 		{"secure-filesystem-server", "2026.9.1", nil},
-		{"secure-filesystem-server", "0.2.0", nil},
 		{"secure-filesystem-server", "0.9.0", nil},
 		{"secure-filesystem-server", "1.0.0", []string{"GHSA-7rgq-gccq-qphx", "GHSA-hhwq-wxfx-cj7g", "GHSA-4gxg-m5jx-9j57", "GHSA-53mr-w429-c597", "GHSA-p9cv-8g75-4xcg", "GHSA-7m4x-rv66-mxhh", "GHSA-rq2p-q7c4-6g27"}},
 		{"secure-filesystem-server", "2.0.0", []string{"GHSA-7rgq-gccq-qphx", "GHSA-hhwq-wxfx-cj7g", "GHSA-4gxg-m5jx-9j57", "GHSA-53mr-w429-c597", "GHSA-p9cv-8g75-4xcg", "GHSA-7m4x-rv66-mxhh", "GHSA-rq2p-q7c4-6g27"}},
@@ -287,7 +286,17 @@ func TestVV_ReferenceServerAdvisoryRanges(t *testing.T) {
 			ts := vvServer(tc.name, tc.version)
 			defer ts.Close()
 			findings, err := runVV(t, ts)
-			if err != nil || len(findings) != len(tc.refs) {
+			if err != nil {
+				t.Fatalf("findings=%+v err=%v, want %v", findings, err, tc.refs)
+			}
+			var priorFindings []attack.Finding
+			for _, finding := range findings {
+				if finding.FingerprintKey != "GHSA-rppc-7pwm-qf4p" && finding.FingerprintKey != "GHSA-3vc8-qc33-7g2j" {
+					priorFindings = append(priorFindings, finding)
+				}
+			}
+			findings = priorFindings
+			if len(findings) != len(tc.refs) {
 				t.Fatalf("findings=%+v err=%v, want %v", findings, err, tc.refs)
 			}
 			for i, ref := range tc.refs {
@@ -355,9 +364,68 @@ func TestVV_UnrecognizedVersionSuffixIsUnverifiable(t *testing.T) {
 	defer ts.Close()
 	findings, err := runVV(t, ts)
 	if err != nil || len(findings) != 1 || findings[0].Severity != "low" ||
-		strings.Count(findings[0].Evidence, "GHSA-") != 7 ||
+		strings.Count(findings[0].Evidence, "GHSA-") != 8 ||
 		!strings.Contains(findings[0].Evidence, "GHSA-rq2p-q7c4-6g27") {
 		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+}
+
+func TestVV_DecemberAdvisoryRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, advisory, fixed string
+		want                           bool
+	}{
+		{"mcp-git", "2026.11.3", "GHSA-3vc8-qc33-7g2j", "2026.12.18", false},
+		{"mcp-git", "2026.11.4", "GHSA-3vc8-qc33-7g2j", "2026.12.18", true},
+		{"mcp-git", "2026.11.27", "GHSA-3vc8-qc33-7g2j", "2026.12.18", true},
+		{"mcp-git", "2026.12.18-rc.1", "GHSA-3vc8-qc33-7g2j", "2026.12.18", true},
+		{"mcp-git", "2026.12.18", "GHSA-3vc8-qc33-7g2j", "2026.12.18", false},
+		{"secure-filesystem-server", "2025.7.1", "GHSA-rppc-7pwm-qf4p", "2.5.0", false},
+		{"secure-filesystem-server", "2025.7.29", "GHSA-rppc-7pwm-qf4p", "2.5.0", true},
+		{"secure-filesystem-server", "2026.8.31", "GHSA-rppc-7pwm-qf4p", "2.5.0", true},
+		{"secure-filesystem-server", "2026.9.1", "GHSA-rppc-7pwm-qf4p", "2.5.0", false},
+		{"secure-filesystem-server", "2.4.3", "GHSA-rppc-7pwm-qf4p", "2.5.0", true},
+		{"secure-filesystem-server", "2.5.0-rc.1", "GHSA-rppc-7pwm-qf4p", "2.5.0", true},
+		{"secure-filesystem-server", "2.5.0", "GHSA-rppc-7pwm-qf4p", "2.5.0", false},
+	} {
+		t.Run(tc.name+"/"+tc.version, func(t *testing.T) {
+			ts := vvServer(tc.name, tc.version)
+			defer ts.Close()
+			findings, err := runVV(t, ts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matched := false
+			for _, finding := range findings {
+				if finding.FingerprintKey != tc.advisory {
+					continue
+				}
+				matched = true
+				if finding.Severity != "low" || finding.Confidence != attack.RiskIndicator ||
+					!strings.Contains(finding.Remediation, tc.fixed) {
+					t.Fatalf("unexpected advisory finding: %+v", finding)
+				}
+			}
+			if matched != tc.want {
+				t.Fatalf("advisory match=%v, want %v: %+v", matched, tc.want, findings)
+			}
+		})
+	}
+}
+
+func TestVV_StaticFilesystemVersionIsUnmapped(t *testing.T) {
+	ts := vvServer("secure-filesystem-server", "0.2.0")
+	defer ts.Close()
+	findings, err := runVV(t, ts)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+	finding := findings[0]
+	if finding.FingerprintKey != "unmapped:secure-filesystem-server" ||
+		finding.Severity != "low" || finding.Confidence != attack.RiskIndicator ||
+		!strings.Contains(finding.Remediation, "2.5.0") ||
+		strings.Contains(finding.Description, "falls inside") {
+		t.Fatalf("static version should be an inventory lead, not a vulnerability match: %+v", finding)
 	}
 }
 
@@ -366,7 +434,7 @@ func TestVV_UnparseableGitVersionReportsOnce(t *testing.T) {
 	defer ts.Close()
 	findings, err := runVV(t, ts)
 	if err != nil || len(findings) != 1 || findings[0].Severity != "low" ||
-		strings.Count(findings[0].Evidence, "GHSA-") != 15 ||
+		strings.Count(findings[0].Evidence, "GHSA-") != 16 ||
 		!strings.Contains(findings[0].Evidence, "GHSA-9vjp-x34c-xg6v") {
 		t.Fatalf("findings=%+v err=%v", findings, err)
 	}

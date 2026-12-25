@@ -8,7 +8,8 @@ Postures:
   vulnerable (default) - mcp-git 2026.10.19; fires.
   intermediate         - mcp-git 2026.11.11; fires.
   recent               - mcp-git 2026.11.18; fires for November 27 advisories.
-  patched              - mcp-git 2026.11.27; silent.
+  prior_fix            - mcp-git 2026.11.27; fires for the December advisory.
+  patched              - mcp-git 2026.12.18; silent.
   unknown              - unrelated identity; silent.
 
 The server serves nothing beyond initialize - this rule reads identity only,
@@ -18,6 +19,7 @@ Validate against it:
   python testdata/mcp_vulnerable_version_server.py vulnerable  # fires
   python testdata/mcp_vulnerable_version_server.py intermediate  # fires
   python testdata/mcp_vulnerable_version_server.py recent      # fires
+  python testdata/mcp_vulnerable_version_server.py prior_fix   # fires
   python testdata/mcp_vulnerable_version_server.py patched     # silent
   python testdata/mcp_vulnerable_version_server.py unknown     # silent
 
@@ -38,7 +40,8 @@ SERVER_INFO = {
     "vulnerable": {"name": "mcp-git", "version": "2026.10.19"},
     "intermediate": {"name": "mcp-git", "version": "2026.11.11"},
     "recent": {"name": "mcp-git", "version": "2026.11.18"},
-    "patched": {"name": "mcp-git", "version": "2026.11.27"},
+    "prior_fix": {"name": "mcp-git", "version": "2026.11.27"},
+    "patched": {"name": "mcp-git", "version": "2026.12.18"},
     "unknown": {"name": "acme-custom-mcp", "version": "1.0.0"},
 }
 
