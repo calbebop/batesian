@@ -48,6 +48,46 @@ info:
                                     (GHSA-5pwg-5xfw-x322; fixed in 2026.11.27)
       - mcp-git >=2026.11.4 <2026.11.27
                                     (GHSA-qf89-h82f-h5r5; fixed in 2026.11.27)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-3r4g-w7c3-fqrx; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-72h3-v69g-xwxj; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-crwj-9h86-9238; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-pjvq-3c9r-6h2q; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-xg98-h8vw-5545; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-22r3-h6hh-63g4; fixed in 2026.12.5)
+      - mcp-git =2026.11.27
+                                    (GHSA-33p6-82cm-6c2c; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-6c7c-7g2v-v7qx; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-c3ph-h254-3cg4; fixed in 2026.12.5)
+      - mcp-git =2026.11.27
+                                    (GHSA-f3r7-67gq-3pp6; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <=2026.11.27
+                                    (GHSA-j4hr-p3xr-v32q; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-jc92-w368-24f3; fixed in 2026.12.5)
+      - mcp-git =2026.11.27
+                                    (GHSA-m7x8-g56j-mf4q; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-v8h9-x96f-6g9w; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <=2026.11.27
+                                    (GHSA-vv37-2wgg-9rq6; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <=2026.11.27
+                                    (GHSA-74v6-p7q4-hj96; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-q89q-hqvh-9586; fixed in 2026.12.5)
+      - mcp-git >=2026.10.28 <2026.12.5
+                                    (GHSA-6g9w-qjjm-36hh; fixed in 2026.12.5)
+      - mcp-git >=2026.10.10 <2026.12.5
+                                    (GHSA-9mfh-3wgg-p688; fixed in 2026.12.5)
+      - mcp-git >=2026.11.4 <2026.12.5
+                                    (GHSA-p8rj-2xm4-cpcj; fixed in 2026.12.5)
       - mcp-git >=2026.11.4 <2026.12.18
                                     (GHSA-3vc8-qc33-7g2j; fixed in 2026.12.18)
       - serena <1.5.2               (CVE-2026-49471)
@@ -124,6 +164,9 @@ info:
     2025.7.29 through 2026.8.31 matches the advisory.
     Earlier mcp-fetch and mcp-server-git releases may report the MCP SDK
     version; those values cannot identify the installed package release.
+    The December 5 Git advisories describe the earlier hardened model. Since
+    2026.12.11, the Git server intentionally trusts repository contents.
+    A clean version check does not establish safety for untrusted repositories.
 
     Client helpers and inspector control planes are outside serverInfo version
     matching. The mcp-atlassian handshake does not reliably report its package
@@ -155,7 +198,29 @@ info:
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f33v-89w7-f9vc
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-5pwg-5xfw-x322
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-qf89-h82f-h5r5
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3r4g-w7c3-fqrx
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-72h3-v69g-xwxj
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-crwj-9h86-9238
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-pjvq-3c9r-6h2q
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-xg98-h8vw-5545
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-22r3-h6hh-63g4
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-33p6-82cm-6c2c
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-6c7c-7g2v-v7qx
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-c3ph-h254-3cg4
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-f3r7-67gq-3pp6
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-j4hr-p3xr-v32q
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-jc92-w368-24f3
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-m7x8-g56j-mf4q
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-v8h9-x96f-6g9w
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-vv37-2wgg-9rq6
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-74v6-p7q4-hj96
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-q89q-hqvh-9586
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-6g9w-qjjm-36hh
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-9mfh-3wgg-p688
+    - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-p8rj-2xm4-cpcj
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-3vc8-qc33-7g2j
+    - https://github.com/modelcontextprotocol/servers/releases/tag/v2.7.0
+    - https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-4gxg-m5jx-9j57
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-53mr-w429-c597
     - https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-p9cv-8g75-4xcg

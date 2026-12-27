@@ -128,6 +128,111 @@ var vvTable = []vvAdvisory{
 		refs:  "GHSA-qf89-h82f-h5r5", fixed: "2026.11.27", pkg: "mcp-server-git",
 	},
 	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server repository signing program execution",
+		refs:  "GHSA-3r4g-w7c3-fqrx", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server submodule filter execution through git_add",
+		refs:  "GHSA-72h3-v69g-xwxj", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server sparse-index filter execution",
+		refs:  "GHSA-crwj-9h86-9238", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server core.worktree filter execution",
+		refs:  "GHSA-pjvq-3c9r-6h2q", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server hidden Git directory filter execution",
+		refs:  "GHSA-xg98-h8vw-5545", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server index symlink file disclosure",
+		refs:  "GHSA-22r3-h6hh-63g4", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: "=2026.11.27", severity: "medium",
+		title: "reference git server nested submodule helper execution",
+		refs:  "GHSA-33p6-82cm-6c2c", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server submodule index symlink overwrite",
+		refs:  "GHSA-6c7c-7g2v-v7qx", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server hooks symlink write escape",
+		refs:  "GHSA-c3ph-h254-3cg4", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: "=2026.11.27", severity: "medium",
+		title: "reference git server symlink root retargeting",
+		refs:  "GHSA-f3r7-67gq-3pp6", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <=2026.11.27", severity: "medium",
+		title: "reference git server config hook execution during status",
+		refs:  "GHSA-j4hr-p3xr-v32q", fixed: "2026.12.5", pkg: "mcp-server-git",
+		note: "Requires Git 2.54 or later and a repository-configured hook.",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server fake Git directory root retargeting",
+		refs:  "GHSA-jc92-w368-24f3", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: "=2026.11.27", severity: "medium",
+		title: "reference git server hard-linked reflog confinement escape",
+		refs:  "GHSA-m7x8-g56j-mf4q", fixed: "2026.12.5", pkg: "mcp-server-git",
+		note: "Requires a hard-linked reflog.",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server checkout symlink write escape",
+		refs:  "GHSA-v8h9-x96f-6g9w", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <=2026.11.27", severity: "medium",
+		title: "reference git server generated config filter execution",
+		refs:  "GHSA-vv37-2wgg-9rq6", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <=2026.11.27", severity: "medium",
+		title: "reference git server configuration rewrite race",
+		refs:  "GHSA-74v6-p7q4-hj96", fixed: "2026.12.5", pkg: "mcp-server-git",
+		note: "Requires a concurrent rewrite of .git/config.",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "medium",
+		title: "reference git server external attributes file disclosure",
+		refs:  "GHSA-q89q-hqvh-9586", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.28 <2026.12.5", severity: "low",
+		title: "reference git server outside symlink path disclosure",
+		refs:  "GHSA-6g9w-qjjm-36hh", fixed: "2026.12.5", pkg: "mcp-server-git",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <2026.12.5", severity: "low",
+		title: "reference git server forged tree path denial of service",
+		refs:  "GHSA-9mfh-3wgg-p688", fixed: "2026.12.5", pkg: "mcp-server-git",
+		note: "Requires a forged tree path passed to git_merge.",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.11.4 <2026.12.5", severity: "low",
+		title: "reference git server merge deletes submodule files",
+		refs:  "GHSA-p8rj-2xm4-cpcj", fixed: "2026.12.5", pkg: "mcp-server-git",
+		note: "Requires replacement of a submodule with uncommitted or ignored files.",
+	},
+	{
 		key: "mcp-git", affected: ">=2026.11.4 <2026.12.18", severity: "low",
 		title: "reference git server ext remote command credential disclosure",
 		refs:  "GHSA-3vc8-qc33-7g2j", fixed: "2026.12.18", pkg: "mcp-server-git",
@@ -448,6 +553,9 @@ func (e *VulnerableVersionExecutor) finding(endpoint, version string, adv vvAdvi
 	if adv.note != "" {
 		remediation += " " + adv.note
 	}
+	if adv.key == "mcp-git" {
+		remediation = vvGitTrustNote + " " + remediation
+	}
 	return attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
@@ -468,8 +576,15 @@ func (e *VulnerableVersionExecutor) finding(endpoint, version string, adv vvAdvi
 	}
 }
 
+const vvGitTrustNote = "Since 2026.12.11, mcp-server-git trusts repository contents and configuration. " +
+	"Only point it at repositories you trust; --repository limits tool arguments, not repository behavior."
+
 // unverifiableFinding reports one lead when version metadata cannot be compared.
 func (e *VulnerableVersionExecutor) unverifiableFinding(endpoint, name, refs, fingerprintKey string) attack.Finding {
+	remediation := fmt.Sprintf("Verify the installed component version against %s; upgrade if affected.", refs)
+	if name == "mcp-git" {
+		remediation = vvGitTrustNote + " " + remediation
+	}
 	return attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
@@ -483,7 +598,7 @@ func (e *VulnerableVersionExecutor) unverifiableFinding(endpoint, name, refs, fi
 			endpoint, name, refs),
 		Evidence: fmt.Sprintf("endpoint: %s\nserverInfo.name: matched %s\nserverInfo.version: unparseable (value omitted)\nrelated advisories: %s",
 			endpoint, name, refs),
-		Remediation:    fmt.Sprintf("Verify the installed component version against %s; upgrade if affected.", refs),
+		Remediation:    remediation,
 		TargetURL:      endpoint,
 		FingerprintKey: fingerprintKey,
 	}

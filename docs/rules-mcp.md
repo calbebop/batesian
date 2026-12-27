@@ -1566,6 +1566,26 @@ Findings omit raw server names and version suffixes.
 - **mcp-git** >=2026.10.10 <2026.11.27 - repository path environment disclosure (GHSA-f33v-89w7-f9vc; fixed in 2026.11.27)
 - **mcp-git** >=2026.10.10 <2026.11.27 - alternate object store race (GHSA-5pwg-5xfw-x322; fixed in 2026.11.27)
 - **mcp-git** >=2026.11.4 <2026.11.27 - ignored file overwrite during merge (GHSA-qf89-h82f-h5r5; fixed in 2026.11.27)
+- **mcp-git** >=2026.10.10 <2026.12.5 - repository signing program execution (GHSA-3r4g-w7c3-fqrx; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - submodule filter execution through git_add (GHSA-72h3-v69g-xwxj; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - sparse-index filter execution (GHSA-crwj-9h86-9238; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - core.worktree filter execution (GHSA-pjvq-3c9r-6h2q; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - hidden Git directory filter execution (GHSA-xg98-h8vw-5545; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - index symlink file disclosure (GHSA-22r3-h6hh-63g4; fixed in 2026.12.5)
+- **mcp-git** =2026.11.27 - nested submodule helper execution (GHSA-33p6-82cm-6c2c; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - submodule index symlink overwrite (GHSA-6c7c-7g2v-v7qx; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - hooks symlink write escape (GHSA-c3ph-h254-3cg4; fixed in 2026.12.5)
+- **mcp-git** =2026.11.27 - symlink root retargeting (GHSA-f3r7-67gq-3pp6; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <=2026.11.27 - config hook execution during status with Git 2.54 or later (GHSA-j4hr-p3xr-v32q; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - fake Git directory root retargeting (GHSA-jc92-w368-24f3; fixed in 2026.12.5)
+- **mcp-git** =2026.11.27 - hard-linked reflog confinement escape (GHSA-m7x8-g56j-mf4q; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - checkout symlink write escape (GHSA-v8h9-x96f-6g9w; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <=2026.11.27 - generated config filter execution (GHSA-vv37-2wgg-9rq6; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <=2026.11.27 - configuration rewrite race (GHSA-74v6-p7q4-hj96; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - external attributes file disclosure (GHSA-q89q-hqvh-9586; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.28 <2026.12.5 - outside symlink path disclosure (GHSA-6g9w-qjjm-36hh; fixed in 2026.12.5)
+- **mcp-git** >=2026.10.10 <2026.12.5 - forged tree path denial of service (GHSA-9mfh-3wgg-p688; fixed in 2026.12.5)
+- **mcp-git** >=2026.11.4 <2026.12.5 - merge deletes submodule files (GHSA-p8rj-2xm4-cpcj; fixed in 2026.12.5)
 - **mcp-git** >=2026.11.4 <2026.12.18 - credential disclosure from an `ext::` remote command (GHSA-3vc8-qc33-7g2j; fixed in 2026.12.18)
 - **serena** <1.5.2 - dashboard memory poisoning to RCE via DNS rebinding (CVE-2026-49471)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - path validation mismatch (GHSA-7rgq-gccq-qphx; fixed in 2.0.1)
@@ -1608,8 +1628,21 @@ installed packages and the relevant control interfaces separately.
 
 The [2026.12.11 Git release](https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0)
 adopted a trusted-repository model and removed protections covered by some
-earlier advisories. Treat a clean version scan as insufficient evidence that an
-untrusted repository is safe to open with that server.
+earlier advisories. The December 5 Git indicators above describe releases under
+the earlier hardened model; they do not match 2026.12.11 or later. A newer
+version does not make an untrusted repository safe to open. `--repository`
+limits tool-call paths, but it does not restrict programs or paths named by the
+repository's own configuration and contents. The later `ext::` credential
+advisory remains independently matched through 2026.12.11.
+
+In the [2026.12.18 Git server](https://github.com/modelcontextprotocol/servers/blob/v2.9.0/src/git/src/mcp_server_git/server.py),
+`git_status` and the diff tools still advertise `readOnlyHint: true`.
+Git may run programs named by repository configuration while performing those
+reads. The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28)
+treats tool annotations as untrusted hints. Batesian does not invoke Git tools
+or infer repository trust from their annotations, so it does not issue a
+misconfiguration finding for this metadata alone. Review the repositories a
+Git server can open and require approval or isolation for untrusted content.
 
 The filesystem, memory, Everything, fetch, `mcp-git`, and `serena` names match exactly.
 Bounds within a range must all match; Everything has two alternative release
