@@ -311,13 +311,34 @@ func pinToTargetOrigin(cardURL, baseURL string) string {
 	if err != nil {
 		return cardURL
 	}
-	if strings.EqualFold(cu.Scheme, tu.Scheme) && strings.EqualFold(cu.Host, tu.Host) {
+	if sameEndpointOrigin(cu, tu) {
 		return cardURL
 	}
 	pinned := *tu
 	pinned.Path = cu.Path
+	pinned.RawPath = cu.RawPath
 	pinned.RawQuery = ""
 	return pinned.String()
+}
+
+func sameEndpointOrigin(a, b *url.URL) bool {
+	return a.Hostname() != "" && b.Hostname() != "" &&
+		strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		endpointPort(a) == endpointPort(b)
+}
+
+func endpointPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
 }
 
 // candidatePaths lists JSON-RPC paths to probe when the card does not declare
