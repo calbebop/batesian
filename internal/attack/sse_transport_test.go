@@ -111,6 +111,32 @@ func TestSSE_ServerRequestBeforeResponseIsSkipped(t *testing.T) {
 	}
 }
 
+func TestSSE_UnrelatedResponseBeforeMatchingResponseIsSkipped(t *testing.T) {
+	prelude := []string{
+		`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"unrelated"}]}}`,
+		`{"jsonrpc":"2.0","id":"1","result":{"tools":[{"name":"wrong-type"}]}}`,
+	}
+	srv := sseJSONRPCServer(t, prelude, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Denied"}}`)
+	defer srv.Close()
+
+	resp, err := post(t, srv.URL)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp.IsAccepted() || !resp.ContainsAny("Denied") {
+		t.Fatalf("expected the matching denial, got %q", resp.BodyString())
+	}
+}
+
+func TestSSE_NoMatchingResponseIsAnError(t *testing.T) {
+	srv := sseJSONRPCServer(t, nil, `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+	defer srv.Close()
+
+	if _, err := post(t, srv.URL); err == nil {
+		t.Fatal("an unrelated response must not establish success")
+	}
+}
+
 // A stream that never carries a response is not an empty answer. Reporting a nil
 // body on an HTTP 200 made IsAccepted false, which every rule using that oracle
 // reads as "the server refused".

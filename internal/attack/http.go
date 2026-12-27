@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -460,7 +461,7 @@ func (c *HTTPClient) post(ctx context.Context, urlTpl string, headers map[string
 	for k, v := range expandedHeaders {
 		merged[k] = v
 	}
-	resp, err := c.doWithSSE(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes), merged, firstSSE)
+	resp, err := c.doWithSSE(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes), merged, firstSSE, jsonRPCRequestID(jsonBytes))
 	recordA2ATask(c.state, url, jsonBytes, resp)
 	recordMCPTask(c.state, url, jsonBytes, resp)
 	return resp, err
@@ -477,10 +478,10 @@ func (c *HTTPClient) POSTOAuth(ctx context.Context, urlTpl string, headers map[s
 
 // do executes an HTTP request and returns the captured Response.
 func (c *HTTPClient) do(ctx context.Context, method, url string, body io.Reader, headers map[string]string) (*Response, error) {
-	return c.doWithSSE(ctx, method, url, body, headers, false)
+	return c.doWithSSE(ctx, method, url, body, headers, false, nil)
 }
 
-func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.Reader, headers map[string]string, firstSSE bool) (*Response, error) {
+func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.Reader, headers map[string]string, firstSSE bool, requestID json.RawMessage) (*Response, error) {
 	limit := int64(maxBody)
 	if c.bodyLimit > 0 && c.bodyLimit < limit {
 		limit = c.bodyLimit
@@ -502,7 +503,7 @@ func (c *HTTPClient) doWithSSE(ctx context.Context, method, url string, body io.
 				err = errors.New("stream carried no data event")
 			}
 		} else {
-			respBody, err = readSSEResponse(resp.Body, limit)
+			respBody, err = readSSEResponse(resp.Body, limit, requestID)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("reading SSE response from %s: %w", url, err)
@@ -564,11 +565,18 @@ func (c *HTTPClient) open(ctx context.Context, method, url string, body io.Reade
 	return resp, nil
 }
 
-// readSSEResponse returns the first response candidate, joining multiline data
-// fields and skipping notifications. Malformed JSON remains a candidate so the
-// caller surfaces it. Reading errors or no candidate within the limits are errors.
-func readSSEResponse(r io.Reader, limit int64) ([]byte, error) {
-	payload, found, err := sse.FirstMatching(r, limit, sse.IsJSONRPCResponse)
+// readSSEResponse skips unrelated events and returns the response for requestID.
+// Malformed JSON is surfaced so callers can judge it.
+func readSSEResponse(r io.Reader, limit int64, requestID json.RawMessage) ([]byte, error) {
+	payload, found, err := sse.FirstMatching(r, limit, func(data []byte) bool {
+		if !json.Valid(data) {
+			return true
+		}
+		if !sse.IsJSONRPCResponse(data) {
+			return false
+		}
+		return len(requestID) == 0 || jsonRPCResponseIDMatches(data, requestID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -578,8 +586,37 @@ func readSSEResponse(r io.Reader, limit int64) ([]byte, error) {
 	return payload, nil
 }
 
-// errNoSSEResponse means no response candidate was found within the limits.
-var errNoSSEResponse = errors.New("stream carried no JSON-RPC response event")
+func jsonRPCRequestID(body []byte) json.RawMessage {
+	var request struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(body, &request) != nil || request.JSONRPC != "2.0" {
+		return nil
+	}
+	return request.ID
+}
+
+func jsonRPCResponseIDMatches(body []byte, requestID json.RawMessage) bool {
+	var response struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(body, &response) != nil || len(response.ID) == 0 {
+		return false
+	}
+	if requestID[0] == '"' && response.ID[0] == '"' {
+		var want, got string
+		return json.Unmarshal(requestID, &want) == nil && json.Unmarshal(response.ID, &got) == nil && want == got
+	}
+	if string(requestID) == "null" || string(response.ID) == "null" {
+		return string(requestID) == string(response.ID)
+	}
+	want, wantOK := new(big.Rat).SetString(string(requestID))
+	got, gotOK := new(big.Rat).SetString(string(response.ID))
+	return wantOK && gotOK && want.Cmp(got) == 0
+}
+
+var errNoSSEResponse = errors.New("stream carried no matching JSON-RPC response event")
 
 // marshalBody expands template variables in JSON string values, then encodes the body.
 func marshalBody(body interface{}, vars Vars) ([]byte, error) {
