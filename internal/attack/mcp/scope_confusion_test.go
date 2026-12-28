@@ -37,48 +37,49 @@ func scopeOpts() attack.Options {
 }
 
 type scopeServer struct {
-	auth                    bool
-	enforceWriteScope       bool
-	extraTool               bool
-	modernOnly              bool
-	dual                    bool
-	modernDiscoveryStatus   int
-	modernDiscoveryBadID    bool
-	modernLimitedListStatus int
-	headerParam             bool
-	headerMismatchStatus    int
-	headerMismatchToken     string
-	requireInitializedAuth  bool
-	rejectInitialized       bool
-	initRPCErrorToken       string
-	bindSessions            bool
-	hideLimitedTool         bool
-	limitedListError        string
-	emptyFullList           bool
-	fullListMode            string
-	fullCallError           string
-	deleteAnnotations       map[string]interface{}
-	missingFullListTools    bool
-	missingLimitedListTools bool
-	limitedToolError        string
-	limitedResultText       string
-	toolResultError         bool
-	successfulCall          bool
-	anonymousCallStatus     int
-	anonymousCallError      string
-	anonymousCallResult     string
-	anonymousOpenTool       string
-	initializeResponseID    int
-	listResponseID          int
-	anonymousCallResponseID int
-	fullCallResponseID      int
-	limitedCallResponseID   int
-	initialized             atomic.Bool
-	limitedInitialized      atomic.Bool
-	toolCalls               atomic.Int32
-	listPageCalls           atomic.Int32
-	closedSessions          atomic.Int32
-	closedLimited           atomic.Int32
+	auth                     bool
+	enforceWriteScope        bool
+	extraTool                bool
+	modernOnly               bool
+	dual                     bool
+	modernDiscoveryStatus    int
+	modernDiscoveryBadID     bool
+	modernDiscoveryNoVersion bool
+	modernLimitedListStatus  int
+	headerParam              bool
+	headerMismatchStatus     int
+	headerMismatchToken      string
+	requireInitializedAuth   bool
+	rejectInitialized        bool
+	initRPCErrorToken        string
+	bindSessions             bool
+	hideLimitedTool          bool
+	limitedListError         string
+	emptyFullList            bool
+	fullListMode             string
+	fullCallError            string
+	deleteAnnotations        map[string]interface{}
+	missingFullListTools     bool
+	missingLimitedListTools  bool
+	limitedToolError         string
+	limitedResultText        string
+	toolResultError          bool
+	successfulCall           bool
+	anonymousCallStatus      int
+	anonymousCallError       string
+	anonymousCallResult      string
+	anonymousOpenTool        string
+	initializeResponseID     int
+	listResponseID           int
+	anonymousCallResponseID  int
+	fullCallResponseID       int
+	limitedCallResponseID    int
+	initialized              atomic.Bool
+	limitedInitialized       atomic.Bool
+	toolCalls                atomic.Int32
+	listPageCalls            atomic.Int32
+	closedSessions           atomic.Int32
+	closedLimited            atomic.Int32
 }
 
 func (s *scopeServer) validToken(token string) bool {
@@ -363,14 +364,17 @@ func (s *scopeServer) handler() http.HandlerFunc {
 			if s.modernDiscoveryBadID {
 				id = "unmatched"
 			}
+			result := map[string]interface{}{
+				"resultType":   "complete",
+				"capabilities": map[string]interface{}{"tools": map[string]interface{}{}},
+				"serverInfo":   map[string]interface{}{"name": "scope-fixture", "version": "1"},
+			}
+			if !s.modernDiscoveryNoVersion {
+				result["supportedVersions"] = []string{"2026-07-28"}
+			}
 			reply(map[string]interface{}{
 				"jsonrpc": "2.0", "id": id,
-				"result": map[string]interface{}{
-					"resultType":        "complete",
-					"supportedVersions": []string{"2026-07-28"},
-					"capabilities":      map[string]interface{}{"tools": map[string]interface{}{}},
-					"serverInfo":        map[string]interface{}{"name": "scope-fixture", "version": "1"},
-				},
+				"result": result,
 			}, http.StatusOK)
 		case "tools/list":
 			if modern && token == "tok-lim-b" && s.modernLimitedListStatus != 0 {
@@ -832,6 +836,18 @@ func TestScope_DualWireModernDiscoveryIncompleteKeepsLegacyFinding(t *testing.T)
 
 func TestScope_UnmatchedModernDiscoveryKeepsLegacyFinding(t *testing.T) {
 	s := &scopeServer{dual: true, auth: true, modernDiscoveryBadID: true}
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+
+	findings, err := runScope(t, ts)
+	if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) ||
+		!strings.Contains(err.Error(), "unmatched response") {
+		t.Fatalf("want legacy finding and incomplete modern discovery: findings=%+v err=%v", findings, err)
+	}
+}
+
+func TestScope_UnmatchedModernDiscoveryWithoutVersionsIsIncomplete(t *testing.T) {
+	s := &scopeServer{dual: true, auth: true, modernDiscoveryBadID: true, modernDiscoveryNoVersion: true}
 	ts := httptest.NewServer(s.handler())
 	defer ts.Close()
 

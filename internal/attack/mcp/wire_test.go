@@ -288,6 +288,8 @@ func TestDiscoverModern_CorrelatesResponse(t *testing.T) {
 		{"auth error", `{"jsonrpc":"2.0","id":"batesian-discover","error":{"code":-32001,"message":"Unauthorized"}}`, 0, false, true},
 		{"accepted without body", ``, http.StatusAccepted, false, false},
 		{"stale result", `{"jsonrpc":"2.0","id":"stale","result":{"supportedVersions":["2026-07-28"]}}`, 0, false, true},
+		{"stale result without versions", `{"jsonrpc":"2.0","id":"stale","result":{}}`, 0, false, true},
+		{"stale method error", `{"jsonrpc":"2.0","id":"stale","error":{"code":-32601,"message":"Method not found"}}`, 0, false, true},
 		{"numeric id", `{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"]}}`, 0, false, true},
 		{"missing jsonrpc", `{"id":"batesian-discover","result":{"supportedVersions":["2026-07-28"]}}`, 0, false, true},
 		{"missing versions", `{"jsonrpc":"2.0","id":"batesian-discover","result":{}}`, 0, false, false},

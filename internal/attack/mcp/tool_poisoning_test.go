@@ -53,8 +53,8 @@ type poisoningServer struct {
 func (s *poisoningServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Method string      `json:"method"`
-			ID     json.Number `json:"id"`
+			Method string          `json:"method"`
+			ID     json.RawMessage `json:"id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
@@ -783,8 +783,8 @@ func TestPoisoning_CleanManifestSilent(t *testing.T) {
 func TestPoisoning_NoToolsCapabilityClean(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Method string      `json:"method"`
-			ID     json.Number `json:"id"`
+			Method string          `json:"method"`
+			ID     json.RawMessage `json:"id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req.Method == "initialize" {
