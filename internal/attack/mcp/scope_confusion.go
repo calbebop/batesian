@@ -177,10 +177,14 @@ func scopeDiscoverModern(ctx context.Context, client *attack.HTTPClient, endpoin
 		return mcpSession{}, false, fmt.Errorf("%w: modern wire discovery for %q at %s returned HTTP %d",
 			attack.ErrInconclusive, p.name, endpoint, resp.StatusCode)
 	}
+	body, parsed := parseResponseBody(resp.Body)
+	if resp.IsSuccess() && parsed && uncorrelatedRPCReply(body, requestID) {
+		return mcpSession{}, false, fmt.Errorf("%w: modern wire discovery for %q at %s returned an unmatched response",
+			attack.ErrInconclusive, p.name, endpoint)
+	}
 	if !resp.IsAccepted() || !modernWireAdvertised(resp.Body) {
 		return mcpSession{}, false, nil
 	}
-	body, parsed := parseResponseBody(resp.Body)
 	if !parsed || !matchesRPCStringID(body, requestID) || !validRPCResult(body) {
 		return mcpSession{}, false, fmt.Errorf("%w: modern wire discovery for %q at %s returned an unmatched response",
 			attack.ErrInconclusive, p.name, endpoint)

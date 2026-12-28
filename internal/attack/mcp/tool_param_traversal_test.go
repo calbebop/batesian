@@ -31,17 +31,17 @@ func traversalRC() attack.RuleContext {
 type traversalServer struct {
 	caps   map[string]interface{}
 	tools  []map[string]interface{}
-	list   func(http.ResponseWriter, json.Number, map[string]interface{})
+	list   func(http.ResponseWriter, json.RawMessage, map[string]interface{})
 	call   func(name string, args map[string]interface{}) (resultText string, isError bool, errMessage string)
 	reject func(name string, args map[string]interface{}) bool
-	reply  func(http.ResponseWriter, json.Number, map[string]interface{})
+	reply  func(http.ResponseWriter, json.RawMessage, map[string]interface{})
 }
 
 func (s *traversalServer) handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Method string                 `json:"method"`
-			ID     json.Number            `json:"id"`
+			ID     json.RawMessage        `json:"id"`
 			Params map[string]interface{} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -367,7 +367,7 @@ func TestTraversal_PaginatedToolDiscovery(t *testing.T) {
 			var listCalls, toolCalls atomic.Int32
 			srv := &traversalServer{
 				caps: map[string]interface{}{"tools": map[string]interface{}{}},
-				list: func(w http.ResponseWriter, id json.Number, params map[string]interface{}) {
+				list: func(w http.ResponseWriter, id json.RawMessage, params map[string]interface{}) {
 					listCalls.Add(1)
 					cursor, paged := params["cursor"]
 					wantCursor := "next"
@@ -403,7 +403,7 @@ func TestTraversal_PaginatedToolDiscovery(t *testing.T) {
 							result["nextCursor"] = wantCursor
 						}
 						if tc.mode == "bad-id" {
-							id = "999"
+							id = json.RawMessage("999")
 						}
 					}
 					_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": result})
@@ -445,7 +445,7 @@ func TestTraversal_PaginationKeepsToolCap(t *testing.T) {
 	}
 	srv := &traversalServer{
 		caps: map[string]interface{}{"tools": map[string]interface{}{}},
-		list: func(w http.ResponseWriter, id json.Number, params map[string]interface{}) {
+		list: func(w http.ResponseWriter, id json.RawMessage, params map[string]interface{}) {
 			result := map[string]interface{}{"tools": tools[:4], "nextCursor": "next"}
 			if params["cursor"] == "next" {
 				result = map[string]interface{}{"tools": tools[4:]}
@@ -491,7 +491,7 @@ func TestTraversal_RejectedPayloadDoesNotHideLaterEncoding(t *testing.T) {
 	srv := &traversalServer{
 		caps:  map[string]interface{}{"tools": map[string]interface{}{}},
 		tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
-		reply: func(w http.ResponseWriter, id json.Number, args map[string]interface{}) {
+		reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
 			calls.Add(1)
 			path, _ := args["path"].(string)
 			if strings.HasPrefix(path, "/") || strings.HasPrefix(path, `..\`) {
@@ -522,7 +522,7 @@ func TestTraversal_RejectedPayloadsStayInconclusive(t *testing.T) {
 	srv := &traversalServer{
 		caps:  map[string]interface{}{"tools": map[string]interface{}{}},
 		tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
-		reply: func(w http.ResponseWriter, id json.Number, args map[string]interface{}) {
+		reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
 			calls.Add(1)
 			path, _ := args["path"].(string)
 			if strings.Contains(path, "..") || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "C:") || strings.Contains(path, "%") {
@@ -694,28 +694,28 @@ func TestTraversal_UnusableToolRepliesAreInconclusive(t *testing.T) {
 	tests := []struct {
 		name   string
 		status int
-		body   func(json.Number, string) interface{}
+		body   func(json.RawMessage, string) interface{}
 		raw    string
 	}{
-		{"HTTP error", http.StatusInternalServerError, func(id json.Number, path string) interface{} {
+		{"HTTP error", http.StatusInternalServerError, func(id json.RawMessage, path string) interface{} {
 			return map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": map[string]interface{}{
 				"content": []interface{}{map[string]interface{}{"type": "text", "text": strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(path))}},
 			}}
 		}, ""},
-		{"wrong ID", http.StatusOK, func(id json.Number, path string) interface{} {
+		{"wrong ID", http.StatusOK, func(id json.RawMessage, path string) interface{} {
 			return map[string]interface{}{"jsonrpc": "2.0", "id": 999, "result": map[string]interface{}{
 				"content": []interface{}{map[string]interface{}{"type": "text", "text": strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(path))}},
 			}}
 		}, ""},
-		{"missing envelope", http.StatusOK, func(id json.Number, path string) interface{} {
+		{"missing envelope", http.StatusOK, func(id json.RawMessage, path string) interface{} {
 			return map[string]interface{}{"jsonrpc": "2.0", "id": id}
 		}, ""},
-		{"missing version", http.StatusOK, func(id json.Number, path string) interface{} {
+		{"missing version", http.StatusOK, func(id json.RawMessage, path string) interface{} {
 			return map[string]interface{}{"id": id, "result": map[string]interface{}{
 				"content": []interface{}{map[string]interface{}{"type": "text", "text": "refused"}},
 			}}
 		}, ""},
-		{"no text", http.StatusOK, func(id json.Number, path string) interface{} {
+		{"no text", http.StatusOK, func(id json.RawMessage, path string) interface{} {
 			return map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": map[string]interface{}{
 				"content": []interface{}{map[string]interface{}{"type": "image", "data": "AAAA"}},
 			}}
@@ -728,7 +728,7 @@ func TestTraversal_UnusableToolRepliesAreInconclusive(t *testing.T) {
 			srv := &traversalServer{
 				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
 				tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
-				reply: func(w http.ResponseWriter, id json.Number, args map[string]interface{}) {
+				reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
 					path, _ := args["path"].(string)
 					if calls.Add(1) == 1 {
 						_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": map[string]interface{}{

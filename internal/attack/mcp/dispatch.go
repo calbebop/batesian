@@ -73,6 +73,10 @@ func matchesRPCStringID(body map[string]interface{}, expectedID string) bool {
 	return ok && id == expectedID
 }
 
+func uncorrelatedRPCReply(body map[string]interface{}, expectedID string) bool {
+	return (validRPCResult(body) || validRPCError(body)) && !matchesRPCStringID(body, expectedID)
+}
+
 func validRPCResult(body map[string]interface{}) bool {
 	if body["jsonrpc"] != "2.0" {
 		return false

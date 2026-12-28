@@ -291,6 +291,10 @@ func discoverModernWithCaps(ctx context.Context, client *attack.HTTPClient, ep s
 		return mcpSession{}, false, fmt.Errorf("%w: modern MCP discovery returned an unmatched or invalid JSON-RPC response",
 			attack.ErrInconclusive)
 	}
+	if uncorrelatedRPCReply(body, "batesian-discover") {
+		return mcpSession{}, false, fmt.Errorf("%w: modern MCP discovery returned an unmatched JSON-RPC response",
+			attack.ErrInconclusive)
+	}
 	if validRPCError(body) && matchesRPCStringID(body, "batesian-discover") {
 		rpcErr := body["error"].(map[string]interface{})
 		msg, _ := rpcErr["message"].(string)
