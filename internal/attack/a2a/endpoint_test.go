@@ -109,9 +109,27 @@ func TestPinToTargetOrigin(t *testing.T) {
 	if got := pinToTargetOrigin("http://h:8080/a2a/jsonrpc", "http://h:8080"); got != "http://h:8080/a2a/jsonrpc" {
 		t.Errorf("same-origin pin = %q", got)
 	}
+	for _, tc := range []struct {
+		cardURL string
+		baseURL string
+	}{
+		{"https://h:443/a2a/jsonrpc?route=agent", "https://h"},
+		{"https://h/a2a/jsonrpc?route=agent", "https://h:443"},
+		{"http://h:80/a2a/jsonrpc?route=agent", "http://h"},
+	} {
+		if got := pinToTargetOrigin(tc.cardURL, tc.baseURL); got != tc.cardURL {
+			t.Errorf("equivalent-origin pin = %q, want %q", got, tc.cardURL)
+		}
+	}
 	// Different host: keep target scheme+host, take card path.
 	if got := pinToTargetOrigin("http://other:9000/a2a/jsonrpc", "http://h:8080"); got != "http://h:8080/a2a/jsonrpc" {
 		t.Errorf("cross-host pin = %q, want path applied to target host", got)
+	}
+	if got := pinToTargetOrigin("https://h:8443/a2a/jsonrpc?route=agent", "https://h"); got != "https://h/a2a/jsonrpc" {
+		t.Errorf("different-port pin = %q, want path without card query", got)
+	}
+	if got := pinToTargetOrigin("https://other/a2a/%2Ftenant?route=agent", "https://h"); got != "https://h/a2a/%2Ftenant" {
+		t.Errorf("encoded-path pin = %q, want the advertised path encoding", got)
 	}
 	// Same host with a different scheme: keep the target's HTTPS origin.
 	if got := pinToTargetOrigin("http://h:8443/a2a/jsonrpc", "https://h:8443"); got != "https://h:8443/a2a/jsonrpc" {
