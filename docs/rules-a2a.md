@@ -314,9 +314,13 @@ history disclosure is owned separately by `a2a-task-idor-001`.
 
 Requests the agent card with a synthetic canary host (`evil.batesian.invalid`)
 injected via `Host`, `X-Forwarded-Host`, `X-Original-Host`, and `X-Forwarded-For`,
-then checks where the canary is reflected in the returned card. Severity is graded
-by **where** it lands: reflection into an authority/URL field (`url`, `endpoint`,
-any `*.url`/`*.uri`, or any value that is itself a URL) is **high / indicator** -
+then checks where the canary is reflected in the returned card. The probes are
+anonymous even when a scan token is set. A card that requires authentication
+leaves this rule inconclusive.
+
+Severity is graded by **where** it lands: reflection into an authority/URL field
+(including `supportedInterfaces[].url`, legacy `url`, `endpoint`, or any `*.uri`)
+is **high / indicator** -
 that is the advertised service location peers and registries trust. Reflection
 that only lands in a non-URL field (e.g. `description`) is a real injection
 primitive but lower direct impact, reported as **medium / indicator**.

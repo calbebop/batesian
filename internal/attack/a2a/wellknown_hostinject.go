@@ -40,7 +40,8 @@ type headerProbe struct {
 
 func (e *WellKnownHostInjectExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
 	vars := attack.NewVars(target, opts.OOBListenerURL)
-	client := attack.NewHTTPClient(opts, vars)
+	// Host overrides can route the request to another virtual host.
+	client := attack.NewUnauthHTTPClient(opts, vars)
 
 	// Try both the v1.0 and legacy well-known paths.
 	cardPaths := []string{
