@@ -18,10 +18,9 @@ info:
     injection primitive but lower direct impact, reported as medium /
     RiskIndicator.
 
-    The A2A spec requires that the Agent Card's `url` field contain the canonical
-    service URL. When a server constructs this field dynamically from request
-    headers (a common pattern in reverse-proxied deployments), an attacker who
-    controls those headers can poison the value that gets returned.
+    A2A 1.0 advertises service URLs in `supportedInterfaces[].url`; earlier
+    cards use a top-level `url`. Building either value from untrusted request
+    headers can poison the advertised endpoint.
 
     Downstream agents or registries that cache and trust the Agent Card will
     believe the agent's RPC endpoint is the attacker's server. This enables:
@@ -48,7 +47,7 @@ attack:
   type: a2a-wellknown-hostinject
 
 remediation: |
-  1. Never construct the Agent Card `url` field from user-supplied HTTP headers
+  1. Never construct Agent Card service URLs from user-supplied HTTP headers
      (Host, X-Forwarded-Host, X-Original-Host, X-Real-IP, etc.).
   2. Hard-code or configure the canonical service URL from a trusted source
      (environment variable, configuration file) and return it unconditionally.

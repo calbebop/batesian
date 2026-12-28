@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -73,6 +74,51 @@ func TestWellKnownHostInject_XForwardedHostReflected(t *testing.T) {
 			!strings.Contains(f.Evidence, "card content omitted") {
 			t.Errorf("agent card content leaked into finding: %+v", f)
 		}
+	}
+}
+
+func TestWellKnownHostInject_OmitsScanToken(t *testing.T) {
+	var tokenSent atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			tokenSent.Store(true)
+		}
+		host := r.Header.Get("X-Forwarded-Host")
+		if host == "" {
+			host = r.Host
+		}
+		_ = json.NewEncoder(w).Encode(hostInjectModernCard("http://" + host + "/"))
+	}))
+	defer srv.Close()
+
+	findings, err := a2aattack.NewWellKnownHostInjectExecutor(attack.RuleContext{
+		ID: "a2a-wellknown-hostinject-001",
+	}).Execute(t.Context(), srv.URL, attack.Options{TimeoutSeconds: 5, Token: "scan-secret"})
+	if err != nil || len(findings) == 0 || tokenSent.Load() {
+		t.Fatalf("want reflection findings without sending the scan token: findings=%+v err=%v tokenSent=%t",
+			findings, err, tokenSent.Load())
+	}
+}
+
+func TestWellKnownHostInject_ProtectedCardIsIncomplete(t *testing.T) {
+	var requests, tokenSent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") == "Bearer scan-secret" {
+			tokenSent.Add(1)
+			_ = json.NewEncoder(w).Encode(hostInjectModernCard("https://agent.example.com/"))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	findings, err := a2aattack.NewWellKnownHostInjectExecutor(attack.RuleContext{
+		ID: "a2a-wellknown-hostinject-001",
+	}).Execute(t.Context(), srv.URL, attack.Options{TimeoutSeconds: 5, Token: "scan-secret"})
+	if requests.Load() == 0 || tokenSent.Load() != 0 || len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+		t.Fatalf("want incomplete anonymous probes without sending the scan token: findings=%+v err=%v requests=%d tokenSent=%d",
+			findings, err, requests.Load(), tokenSent.Load())
 	}
 }
 
