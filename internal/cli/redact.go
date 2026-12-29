@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -14,9 +15,10 @@ import (
 )
 
 type outputRedactor struct {
-	display string
-	urls    []redactedURL
-	secrets []string
+	display   string
+	urls      []redactedURL
+	secrets   []string
+	secretSet map[string]struct{}
 }
 
 type redactedURL struct {
@@ -27,6 +29,7 @@ type redactedURL struct {
 }
 
 var embeddedURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"']+`)
+var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 
 func newOutputRedactor(target string) outputRedactor {
 	r := outputRedactor{display: attackpkg.RedactURL(target)}
@@ -78,7 +81,25 @@ func (r *outputRedactor) addSecret(secret string) {
 	if secret == "" {
 		return
 	}
-	r.secrets = append(r.secrets, secret)
+	variants := []string{secret}
+	if len(secret) >= 4 {
+		if quoted, err := json.Marshal(secret); err == nil {
+			variants = append(variants, string(quoted[1:len(quoted)-1]))
+		}
+		for _, encoded := range []string{url.QueryEscape(secret), url.PathEscape(secret)} {
+			variants = append(variants, encoded, percentEscape.ReplaceAllStringFunc(encoded, strings.ToLower))
+		}
+	}
+	if r.secretSet == nil {
+		r.secretSet = make(map[string]struct{}, len(variants))
+	}
+	for _, variant := range variants {
+		if _, exists := r.secretSet[variant]; exists {
+			continue
+		}
+		r.secretSet[variant] = struct{}{}
+		r.secrets = append(r.secrets, variant)
+	}
 	sort.SliceStable(r.secrets, func(i, j int) bool {
 		return len(r.secrets[i]) > len(r.secrets[j])
 	})
@@ -114,6 +135,9 @@ func (r *outputRedactor) addCredentialHeader(name, value string) {
 				cookieValue = strings.Trim(strings.TrimSpace(cookieValue), `"`)
 				if len(cookieValue) >= 4 {
 					r.addSecret(cookieValue)
+					if decoded, err := url.PathUnescape(cookieValue); err == nil {
+						r.addSecret(decoded)
+					}
 				}
 			}
 		}
