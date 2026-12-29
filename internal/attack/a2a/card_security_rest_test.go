@@ -32,7 +32,11 @@ func cardSecurityRESTServer(mode string) *httptest.Server {
 			}
 			interfaces := []interface{}{map[string]string{
 				"url": "http://" + r.Host + "/rest", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}}
-			if mode == "rpc-down" {
+			if mode == "two-rest-vulnerable" {
+				interfaces = append(interfaces, map[string]string{
+					"url": "http://" + r.Host + "/rest-alt", "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"})
+			}
+			if mode == "rpc-down" || mode == "mixed-vulnerable" || mode == "mixed-rest-down" {
 				interfaces = append(interfaces, map[string]string{
 					"url": "http://" + r.Host + "/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"})
 			}
@@ -48,7 +52,43 @@ func cardSecurityRESTServer(mode string) *httptest.Server {
 			})
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/rest/") {
+		if (mode == "mixed-vulnerable" || mode == "mixed-rest-down") &&
+			r.URL.Path == "/rpc" && r.Method == http.MethodPost {
+			var request struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					ID string `json:"id"`
+				} `json:"params"`
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch request.Method {
+			case "SendMessage", "message/send":
+				writeJSON(w, map[string]interface{}{"jsonrpc": "2.0", "id": request.ID,
+					"result": map[string]interface{}{"id": "rpc-task-1", "contextId": "rpc-context-1",
+						"status": map[string]string{"state": "TASK_STATE_SUBMITTED"}}})
+			case "GetTask", "tasks/get":
+				if request.Params.ID == "rpc-task-1" {
+					writeJSON(w, map[string]interface{}{"jsonrpc": "2.0", "id": request.ID,
+						"result": map[string]interface{}{"id": "rpc-task-1", "contextId": "rpc-context-1",
+							"status": map[string]string{"state": "TASK_STATE_SUBMITTED"}}})
+					return
+				}
+				writeJSON(w, map[string]interface{}{"jsonrpc": "2.0", "id": request.ID,
+					"error": map[string]interface{}{"code": -32001, "message": "Task not found"}})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		path := r.URL.Path
+		if mode == "two-rest-vulnerable" && strings.HasPrefix(path, "/rest-alt/") {
+			path = "/rest/" + strings.TrimPrefix(path, "/rest-alt/")
+		}
+		if !strings.HasPrefix(path, "/rest/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -56,8 +96,12 @@ func cardSecurityRESTServer(mode string) *httptest.Server {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if mode == "mixed-rest-down" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/rest/message:send":
+		case r.Method == http.MethodPost && path == "/rest/message:send":
 			if mode == "message-v03" {
 				http.NotFound(w, r)
 				return
@@ -92,12 +136,12 @@ func cardSecurityRESTServer(mode string) *httptest.Server {
 			writeJSON(w, map[string]interface{}{"task": map[string]interface{}{
 				"id": "rest-task-1", "contextId": "rest-context-1",
 				"status": map[string]string{"state": "TASK_STATE_SUBMITTED"}}})
-		case r.Method == http.MethodPost && r.URL.Path == "/rest/v1/message:send" && mode == "message-v03":
+		case r.Method == http.MethodPost && path == "/rest/v1/message:send" && mode == "message-v03":
 			writeJSON(w, map[string]interface{}{"message": map[string]interface{}{
 				"messageId": "rest-v03-reply", "role": "ROLE_AGENT",
 				"content": []interface{}{map[string]string{"text": "pong"}},
 			}})
-		case r.Method == http.MethodGet && r.URL.Path == "/rest/tasks/rest-task-1":
+		case r.Method == http.MethodGet && path == "/rest/tasks/rest-task-1":
 			if mode == "readback-malformed" {
 				writeJSON(w, map[string]bool{"ok": true})
 				return
@@ -167,5 +211,49 @@ func TestCardSecurityRESTOnly(t *testing.T) {
 				t.Errorf("inconclusive reason contains the task handle: %v", err)
 			}
 		})
+	}
+}
+
+func TestCardSecurityChecksRESTAfterRPCFinding(t *testing.T) {
+	srv := cardSecurityRESTServer("mixed-vulnerable")
+	defer srv.Close()
+	findings, err := runCardSec(t, srv)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Fatalf("expected findings for both advertised bindings, got %+v", findings)
+	}
+	if !strings.HasSuffix(findings[0].TargetURL, "/rpc") ||
+		!strings.HasSuffix(findings[1].TargetURL, "/rest/message:send") {
+		t.Fatalf("wrong binding coverage: %+v", findings)
+	}
+}
+
+func TestCardSecurityChecksEveryRESTBinding(t *testing.T) {
+	srv := cardSecurityRESTServer("two-rest-vulnerable")
+	defer srv.Close()
+	findings, err := runCardSec(t, srv)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Fatalf("expected findings for both advertised REST bindings, got %+v", findings)
+	}
+	if !strings.HasSuffix(findings[0].TargetURL, "/rest/message:send") ||
+		!strings.HasSuffix(findings[1].TargetURL, "/rest-alt/message:send") {
+		t.Fatalf("wrong binding coverage: %+v", findings)
+	}
+}
+
+func TestCardSecurityKeepsFindingWhenAnotherBindingFails(t *testing.T) {
+	srv := cardSecurityRESTServer("mixed-rest-down")
+	defer srv.Close()
+	findings, err := runCardSec(t, srv)
+	if len(findings) != 1 || !strings.HasSuffix(findings[0].TargetURL, "/rpc") {
+		t.Fatalf("RPC finding was lost: %+v", findings)
+	}
+	if !errors.Is(err, attack.ErrInconclusive) {
+		t.Fatalf("unavailable REST binding was not reported as incomplete: %v", err)
 	}
 }
