@@ -869,7 +869,8 @@ unauthenticated core request. A first, non-mutating `tasks/get` for a random
 non-existent id records whether the read path is reachable anonymously; the
 definitive confirmation is an unauthenticated send that returns a valid Task or
 direct agent Message. A created Task is read back to corroborate it. The rule
-checks advertised HTTP+JSON interfaces as well as JSON-RPC. Malformed replies,
+checks JSON-RPC and up to 16 advertised HTTP+JSON interfaces. It reports each
+affected binding and keeps unavailable bindings inconclusive. Malformed replies,
 request echoes, and ambiguous application errors do not trigger a finding. A
 server that answers the unauthenticated request with HTTP 401/403 produces no
 finding.

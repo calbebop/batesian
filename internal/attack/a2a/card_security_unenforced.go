@@ -16,7 +16,7 @@ import (
 )
 
 // CardSecurityUnenforcedExecutor checks whether an agent enforces the auth
-// required by its public Agent Card. Confirmation creates one probe task.
+// required by its public Agent Card. Confirmation may create a task per binding.
 type CardSecurityUnenforcedExecutor struct {
 	rule attack.RuleContext
 }
@@ -85,6 +85,7 @@ func (e *CardSecurityUnenforcedExecutor) Execute(ctx context.Context, target str
 	}
 
 	rpcEndpoint, rpcOK := resolveA2AEndpoint(ctx, client, vars.BaseURL)
+	var findings []attack.Finding
 	var incomplete error
 	if rpcOK {
 		readOutcome, readErr := e.readTask(ctx, client, rpcEndpoint, "batesian-missing-"+vars.RandID, vars.RandID+"-missing")
@@ -100,9 +101,11 @@ func (e *CardSecurityUnenforcedExecutor) Execute(ctx context.Context, target str
 			if cardReadReason != "" {
 				finding.Evidence += "\nunobserved card read: " + cardReadReason
 			}
-			return []attack.Finding{finding}, withCardReadReason(errors.Join(readErr, createErr, readBackErr))
+			findings = append(findings, finding)
+			incomplete = errors.Join(incomplete, readErr, createErr, readBackErr)
+		} else {
+			incomplete = errors.Join(incomplete, readErr, createErr)
 		}
-		incomplete = errors.Join(readErr, createErr)
 	} else {
 		incomplete = advertisedJSONRPCUnavailable(ctx, client, vars.BaseURL)
 	}
@@ -131,13 +134,15 @@ func (e *CardSecurityUnenforcedExecutor) Execute(ctx context.Context, target str
 			if cardReadReason != "" {
 				finding.Evidence += "\nunobserved card read: " + cardReadReason
 			}
-			return []attack.Finding{finding}, withCardReadReason(errors.Join(incomplete, readErr, createErr, readBackErr))
+			findings = append(findings, finding)
+			incomplete = errors.Join(incomplete, readErr, createErr, readBackErr)
+			break
 		}
 	}
 	if !rpcOK && len(interfaces) == 0 {
 		incomplete = errors.Join(incomplete, attack.ErrInconclusive)
 	}
-	return nil, withCardReadReason(incomplete)
+	return findings, withCardReadReason(incomplete)
 }
 
 func (e *CardSecurityUnenforcedExecutor) createRESTProbe(ctx context.Context, c *attack.HTTPClient,
