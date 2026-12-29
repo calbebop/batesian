@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -28,10 +29,10 @@ func TestOutputRedactorScanFormats(t *testing.T) {
 		Findings: []attack.Finding{{
 			RuleID:    rule.ID,
 			Title:     "Finding at " + target,
-			Evidence:  "GET " + endpoint,
+			Evidence:  "GET " + endpoint + "; rejected token secret-value",
 			TargetURL: endpoint,
 		}},
-		Err: errors.New("request failed: " + endpoint),
+		Err: errors.New("request failed: " + endpoint + "; token secret-value"),
 		TargetObjects: []attack.TargetObject{{
 			Kind: "oauth_client", Creation: "confirmed", ID: "client-1", Endpoint: endpoint,
 			Cleanup: attack.CleanupAttempted, CleanupDetail: "DELETE " + endpoint,
@@ -77,6 +78,17 @@ func TestOutputRedactorScanFormats(t *testing.T) {
 		if !strings.Contains(body, "REDACTED") {
 			t.Errorf("%s output lost the redacted target", format)
 		}
+	}
+}
+
+func TestOutputRedactorQueryCredentialComponents(t *testing.T) {
+	r := newOutputRedactor("https://example.com/mcp?api_key=encoded%2Fsecret&mode=public")
+	got := r.text("decoded encoded/secret; raw encoded%2Fsecret; mode public")
+	if strings.Contains(got, "encoded/secret") || strings.Contains(got, "encoded%2Fsecret") {
+		t.Fatalf("query credential value disclosed: %q", got)
+	}
+	if !strings.Contains(got, "mode public") {
+		t.Fatalf("unrelated query value was redacted: %q", got)
 	}
 }
 
@@ -356,11 +368,16 @@ func TestOutputRedactorIndependentURLs(t *testing.T) {
 func TestOutputRedactorPrincipalHeaderComponents(t *testing.T) {
 	r := newOutputRedactor("https://target.example/mcp")
 	r.addCredentialHeader("Authorization", "Bearer\tbearer-secret-value")
+	r.addCredentialHeader("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("basic-user:basic-password")))
 	r.addCredentialHeader("Cookie", "session=cookie-secret-value; mode=private")
+	r.addCredentialHeader("X-API_KEY", "api-secret-value")
+	r.addCredentialHeader("X-Password", "password-secret-value")
 	r.addCredentialHeader("X-Tenant-Id", "visible-tenant")
-	got := r.text("bearer-secret-value cookie-secret-value visible-tenant")
-	if strings.Contains(got, "bearer-secret-value") || strings.Contains(got, "cookie-secret-value") {
-		t.Fatalf("credential component disclosed: %q", got)
+	got := r.text("bearer-secret-value cookie-secret-value basic-user basic-password api-secret-value password-secret-value visible-tenant")
+	for _, secret := range []string{"bearer-secret-value", "cookie-secret-value", "basic-user", "basic-password", "api-secret-value", "password-secret-value"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("credential component disclosed: %q", got)
+		}
 	}
 	if !strings.Contains(got, "visible-tenant") {
 		t.Fatalf("non-credential header was redacted: %q", got)
