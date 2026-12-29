@@ -97,6 +97,7 @@ func (e *GRPCPushCallbackAuthExecutor) Execute(ctx context.Context, target strin
 	if err != nil {
 		return nil, fmt.Errorf("%w: starting callback listener: %v", attack.ErrInconclusive, err)
 	}
+	listener.ExpectMarker("/batesian-grpc-callback-" + vars.RandID + "/")
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
