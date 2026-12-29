@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -50,6 +51,22 @@ func (r *outputRedactor) addURL(raw string) {
 			}
 		}
 		entry.query = u.RawQuery
+		for _, field := range strings.Split(u.RawQuery, "&") {
+			key, rawValue, ok := strings.Cut(field, "=")
+			if !ok {
+				continue
+			}
+			key, err := url.QueryUnescape(key)
+			if err != nil || !credentialHeader(key) {
+				continue
+			}
+			if len(rawValue) >= 4 {
+				r.addSecret(rawValue)
+			}
+			if value, err := url.QueryUnescape(rawValue); err == nil && len(value) >= 4 {
+				r.addSecret(value)
+			}
+		}
 	}
 	r.urls = append(r.urls, entry)
 	sort.SliceStable(r.urls, func(i, j int) bool {
@@ -72,13 +89,13 @@ func (r outputRedactor) displayTarget() string {
 }
 
 func credentialHeader(name string) bool {
-	name = strings.ToLower(name)
+	name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
 	if name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "key" ||
-		name == "apikey" || name == "x-apikey" ||
+		name == "apikey" || name == "x-apikey" || name == "auth" || name == "sig" || name == "code" ||
 		strings.HasPrefix(name, "x-auth") || strings.HasSuffix(name, "-key") {
 		return true
 	}
-	for _, part := range []string{"token", "secret", "credential"} {
+	for _, part := range []string{"token", "secret", "credential", "password", "passwd", "passphrase", "session", "signature"} {
 		if strings.Contains(name, part) {
 			return true
 		}
@@ -107,6 +124,18 @@ func (r *outputRedactor) addCredentialHeader(name, value string) {
 		switch strings.ToLower(parts[0]) {
 		case "bearer", "basic", "token", "dpop":
 			r.addSecret(parts[1])
+		}
+		if strings.EqualFold(parts[0], "basic") {
+			if decoded, err := base64.StdEncoding.DecodeString(parts[1]); err == nil {
+				if user, password, ok := strings.Cut(string(decoded), ":"); ok {
+					if len(user) >= 4 {
+						r.addSecret(user)
+					}
+					if len(password) >= 4 {
+						r.addSecret(password)
+					}
+				}
+			}
 		}
 	}
 }
