@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,61 @@ func TestOutputRedactorQueryCredentialComponents(t *testing.T) {
 	}
 	if !strings.Contains(got, "mode public") {
 		t.Fatalf("unrelated query value was redacted: %q", got)
+	}
+}
+
+func TestOutputRedactorEncodedCredentialEchoes(t *testing.T) {
+	const secret = `alpha beta/"gamma"`
+	r := newOutputRedactor("https://example.com/mcp")
+	r.addSecret(secret)
+	quoted, err := json.Marshal(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoes := strings.Join([]string{
+		secret,
+		string(quoted[1 : len(quoted)-1]),
+		url.QueryEscape(secret),
+		strings.ReplaceAll(url.QueryEscape(secret), "%2F", "%2f"),
+		url.PathEscape(secret),
+	}, " | ")
+	results := r.results([]engine.RunResult{{
+		Rule: &rules.Rule{ID: "mcp-test-001"},
+		Findings: []attack.Finding{{
+			RuleID: "mcp-test-001", Evidence: "echoed: " + echoes + "; benign detail",
+		}},
+		Err: errors.New("server echoed: " + echoes),
+	}})
+	var table, sarif bytes.Buffer
+	report.New(&table, true).PrintScanSummary(results)
+	if err := report.WriteSARIF(&sarif, results, "test", r.displayTarget()); err != nil {
+		t.Fatal(err)
+	}
+	jsonBody, err := json.Marshal(testScanJSON(t, r.displayTarget(), results))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for format, body := range map[string]string{
+		"table": table.String(), "sarif": sarif.String(), "json": string(jsonBody),
+	} {
+		if strings.Contains(body, "alpha") {
+			t.Errorf("%s output contains an encoded credential", format)
+		}
+		if !strings.Contains(body, "benign detail") {
+			t.Errorf("%s output lost unrelated evidence", format)
+		}
+	}
+}
+
+func TestOutputRedactorDecodedCookieEcho(t *testing.T) {
+	r := newOutputRedactor("https://example.com/mcp")
+	r.addCredentialHeader("Cookie", "session=alpha%2Fbeta; mode=public")
+	got := r.text("raw alpha%2Fbeta; decoded alpha/beta; ordinary detail")
+	if strings.Contains(got, "alpha") {
+		t.Fatalf("cookie credential disclosed: %q", got)
+	}
+	if !strings.Contains(got, "ordinary detail") {
+		t.Fatalf("unrelated cookie detail was redacted: %q", got)
 	}
 }
 
