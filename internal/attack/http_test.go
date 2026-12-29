@@ -75,6 +75,44 @@ func TestHTTPClient_UnknownTargetOriginWithholdsToken(t *testing.T) {
 	}
 }
 
+func TestHTTPClient_HostOverrideWithholdsAmbientToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Host+"|"+r.Header.Get("Authorization"))
+	}))
+	defer srv.Close()
+
+	targetHost := strings.TrimPrefix(srv.URL, "http://")
+	client := attack.NewHTTPClient(attack.Options{Token: "operator-token"}, attack.NewVars(srv.URL, ""))
+	for _, tc := range []struct {
+		name, method string
+		headers      map[string]string
+		want         string
+	}{
+		{"default", http.MethodGet, nil, targetHost + "|Bearer operator-token"},
+		{"same Host", http.MethodGet, map[string]string{"Host": targetHost}, targetHost + "|Bearer operator-token"},
+		{"different Host", http.MethodGet, map[string]string{"Host": "other.example.test"}, "other.example.test|"},
+		{"different Host POST", http.MethodPost, map[string]string{"Host": "other.example.test"}, "other.example.test|"},
+		{"explicit Authorization", http.MethodGet,
+			map[string]string{"Host": "other.example.test", "Authorization": "Bearer explicit"},
+			"other.example.test|Bearer explicit"},
+		{"explicit empty Authorization", http.MethodGet,
+			map[string]string{"Authorization": ""}, targetHost + "|"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp *attack.Response
+			var err error
+			if tc.method == http.MethodPost {
+				resp, err = client.POST(t.Context(), srv.URL, tc.headers, map[string]interface{}{})
+			} else {
+				resp, err = client.GET(t.Context(), srv.URL, tc.headers)
+			}
+			if err != nil || resp == nil || resp.BodyString() != tc.want {
+				t.Fatalf("response=%v err=%v, want %q", resp, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestHTTPClient_RejectsURLCredentialsBeforeSending(t *testing.T) {
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))

@@ -103,17 +103,8 @@ func (c *HTTPClient) tokenAllowedFor(rawURL string) bool {
 	return origin == c.targetOrigin
 }
 
-// PresentsCredential reports whether a request this client sends to rawURL will
-// carry the operator's bearer token.
-//
-// It exists so a rule that could not run can say which of two things happened: a
-// server refused an anonymous handshake, or it refused the credential the scan was
-// given. Those call for opposite actions, and telling an operator to pass --token
-// when they already did is worse than saying nothing. It answers the same question
-// the injection site asks, including the off-host guard, so the two cannot drift.
-//
-// An explicit per-request Authorization header still overrides this, so a caller
-// that sets its own header knows more than this reports.
+// PresentsCredential reports whether a request to rawURL would receive the
+// configured token without an Authorization or Host override.
 func (c *HTTPClient) PresentsCredential(rawURL string) bool {
 	return c.token != "" && c.tokenAllowedFor(rawURL)
 }
@@ -542,11 +533,6 @@ func (c *HTTPClient) open(ctx context.Context, method, url string, body io.Reade
 	req.Header.Set("User-Agent", "batesian/"+Version+" (https://github.com/calbebop/batesian)")
 	// MCP streamable HTTP requires text/event-stream in Accept; A2A servers ignore it.
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	// Inject the bearer token unless the caller overrides Authorization explicitly,
-	// and never to a host other than the scan target: see tokenAllowedFor.
-	if c.token != "" && c.tokenAllowedFor(url) {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
 	for k, v := range headers {
 		// Go ignores a "Host" entry in req.Header - the request Host must be set
 		// via req.Host. Honor it here so executors can forge the Host header
@@ -556,6 +542,12 @@ func (c *HTTPClient) open(ctx context.Context, method, url string, body io.Reade
 			continue
 		}
 		req.Header.Set(k, v)
+	}
+	// A Host override may route to another virtual host at the target address.
+	if c.token != "" && c.tokenAllowedFor(url) && req.Host == req.URL.Host {
+		if _, supplied := req.Header["Authorization"]; !supplied {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
 	}
 
 	resp, err := c.inner.Do(req)
