@@ -236,3 +236,75 @@ func TestListMethodsRejectIncompletePagination(t *testing.T) {
 		}
 	}
 }
+
+func TestListMethodsRejectOversizedInventories(t *testing.T) {
+	for _, tc := range listCases {
+		t.Run(tc.method, func(t *testing.T) {
+			items := make([]interface{}, maxListItems/2+1)
+			for i := range items {
+				items[i] = tc.item
+			}
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				result := map[string]interface{}{"resultType": "complete", tc.key: items}
+				if calls == 1 {
+					result["nextCursor"] = "next"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"jsonrpc": "2.0", "id": tc.id,
+					"result": result,
+				})
+			}))
+			defer srv.Close()
+			client, err := NewClient(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count, err := tc.call(client, &Session{Endpoint: srv.URL, Modern: true})
+			if err == nil || count != 0 || calls != 2 || !strings.Contains(err.Error(), "item limit") {
+				t.Fatalf("got %d items in %d calls, error %v; want an incomplete inventory", count, calls, err)
+			}
+		})
+	}
+}
+
+func TestListPagesBoundsCumulativeResponseBytes(t *testing.T) {
+	page := func(cursor string) []byte {
+		body, err := json.Marshal(map[string]interface{}{
+			"jsonrpc": "2.0", "id": 10,
+			"result": map[string]interface{}{
+				"resultType": "complete", "tools": []interface{}{map[string]string{"name": "tool"}},
+				"nextCursor": cursor,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	first, second := page("next"), page("")
+	limit := len(first) + len(second) - 1
+	calls, visited := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			_, _ = w.Write(first)
+		} else {
+			_, _ = w.Write(second)
+		}
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.listPagesBudget(t.Context(), &Session{Endpoint: srv.URL, Modern: true}, 10,
+		"tools/list", "tools", limit, 10, func(items []interface{}) error {
+			visited += len(items)
+			return nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "read limit") || calls != 2 || visited != 1 {
+		t.Fatalf("got %d calls, %d visited items, error %v; want an incomplete second page", calls, visited, err)
+	}
+}

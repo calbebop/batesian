@@ -448,8 +448,9 @@ func supportedLegacyVersion(version string) bool {
 	}
 }
 
-// post sends one request on the session's wire.
-func (c *Client) post(ctx context.Context, s *Session, id int, method string, params map[string]interface{}) ([]byte, error) {
+// postLimited sends one request on the session's wire with a response size cap.
+func (c *Client) postLimited(ctx context.Context, s *Session, id int, method string,
+	params map[string]interface{}, limit int) ([]byte, error) {
 	req, err := c.newRPCRequest(ctx, s.Endpoint, id, method, params, s.Modern)
 	if err != nil {
 		return nil, err
@@ -463,7 +464,7 @@ func (c *Client) post(ctx context.Context, s *Session, id int, method string, pa
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, s.Endpoint)
 	}
-	b, err := readResponseBody(resp, id)
+	b, err := readResponseBodyLimited(resp, id, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -488,26 +489,38 @@ func (c *Client) newRequest(ctx context.Context, ep string, body []byte) (*http.
 // readBody reads the response body, handling both plain JSON and SSE streams.
 // For SSE, it extracts the payload from the first "data:" line.
 func readBody(resp *http.Response) ([]byte, error) {
+	return readBodyLimited(resp, maxBodyBytes)
+}
+
+func readBodyLimited(resp *http.Response, limit int) ([]byte, error) {
 	if sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
-		return readFirstSSEData(resp.Body)
+		payload, found, err := sse.FirstMatching(resp.Body, int64(limit), sse.IsJSONRPCResponse)
+		if err != nil || !found {
+			return nil, err
+		}
+		return payload, nil
 	}
 	// Read one byte past the limit so exceeding it is detectable, matching the
 	// scan client. A plain LimitReader at the limit returns a truncated body and no
 	// error, which reads downstream as malformed JSON from the server rather than a
 	// body this client declined to finish reading.
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading response body: %w", err)
 	}
-	if len(b) > maxBodyBytes {
-		return nil, fmt.Errorf("response body exceeds the %d byte read limit", maxBodyBytes)
+	if len(b) > limit {
+		return nil, fmt.Errorf("response body exceeds the %d byte read limit", limit)
 	}
 	return b, nil
 }
 
 func readResponseBody(resp *http.Response, id interface{}) ([]byte, error) {
+	return readResponseBodyLimited(resp, id, maxBodyBytes)
+}
+
+func readResponseBodyLimited(resp *http.Response, id interface{}, limit int) ([]byte, error) {
 	if sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
-		payload, found, err := sse.FirstMatching(resp.Body, maxBodyBytes, func(data []byte) bool {
+		payload, found, err := sse.FirstMatching(resp.Body, int64(limit), func(data []byte) bool {
 			return !json.Valid(data) || sse.IsJSONRPCResponse(data) && responseIDMatches(data, id)
 		})
 		if err != nil {
@@ -518,7 +531,7 @@ func readResponseBody(resp *http.Response, id interface{}) ([]byte, error) {
 		}
 		return payload, nil
 	}
-	return readBody(resp)
+	return readBodyLimited(resp, limit)
 }
 
 func responseIDMatches(raw []byte, expected interface{}) bool {
@@ -538,12 +551,6 @@ func responseIDMatches(raw []byte, expected interface{}) bool {
 	default:
 		return false
 	}
-}
-
-// readFirstSSEData returns the first JSON-RPC response on an SSE stream.
-func readFirstSSEData(r io.Reader) ([]byte, error) {
-	payload, _, err := sse.FirstMatching(r, maxBodyBytes, sse.IsJSONRPCResponse)
-	return payload, err
 }
 
 // HasCapability returns true if the session's capability map includes the key.
