@@ -73,6 +73,7 @@ batesian scan --target https://agent.example.com
 ```
 
 `probe` performs lightweight reconnaissance and produces table or JSON output. `scan` executes the applicable attack rules and supports table, JSON, or SARIF output.
+For MCP, `probe` reports an incomplete inventory if any tools, resources, or prompts listing exceeds 4 MiB, 512 entries, or ten pages.
 
 Run a smaller rule set with protocol, severity, tag, or rule-ID filters:
 
