@@ -43,6 +43,12 @@ func (e *PromptUnauthExecutor) Execute(ctx context.Context, target string, opts 
 // probeSession runs the rule against one already-opened wire. determined reports
 // whether the wire established anything; see classifyProbe.
 func (e *PromptUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession) (findings []attack.Finding, determined bool) {
+	budget := defaultListInventoryBudget()
+	return e.probeSessionBudget(ctx, client, session, &budget)
+}
+
+func (e *PromptUnauthExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient,
+	session mcpSession, budget *listInventoryBudget) (findings []attack.Finding, determined bool) {
 	// Legacy servers without the prompts capability have no prompt surface.
 	if session.Era != EraModern && !session.ServerSupports("prompts") {
 		// Determined: the server says it has none, so none can be open.
@@ -50,7 +56,7 @@ func (e *PromptUnauthExecutor) probeSession(ctx context.Context, client *attack.
 	}
 
 	// Call prompts/list without any auth token.
-	listResp, err := session.post(ctx, client, 3, "prompts/list", nil)
+	listResp, err := boundedListPost(ctx, client, session, 3, "prompts/list", nil, nil, budget)
 	result, denied, ok := promptListResult(listResp, err, 3)
 	if !ok {
 		if session.Era == EraModern && !session.ServerSupports("prompts") && listResp != nil {
@@ -60,32 +66,45 @@ func (e *PromptUnauthExecutor) probeSession(ctx context.Context, client *attack.
 		}
 		return nil, denied
 	}
+	if !budget.addBody(len(listResp.Body)) {
+		return nil, false
+	}
 	promptsRaw, ok := result["prompts"].([]interface{})
 	if !ok {
 		return nil, false
 	}
+	taken := budget.takeItems(len(promptsRaw))
+	capped := taken < len(promptsRaw)
+	promptsRaw = promptsRaw[:taken]
 	cursor, more, valid := resourcesListCursor(result)
-	complete := valid && !more
+	complete := valid && !more && !capped
 	seen := map[string]bool{}
 	nextID := 4
-	for page := 1; page < 10 && valid && more; page++ {
+	for page := 1; page < 10 && valid && more && !capped; page++ {
 		if seen[cursor] {
 			break
 		}
 		seen[cursor] = true
 		pageID := nextID
 		nextID++
-		pageResp, pageErr := session.post(ctx, client, pageID, "prompts/list",
-			map[string]interface{}{"cursor": cursor})
+		pageResp, pageErr := boundedListPost(ctx, client, session, pageID, "prompts/list",
+			map[string]interface{}{"cursor": cursor}, nil, budget)
 		pageResult, _, ok := promptListResult(pageResp, pageErr, pageID)
 		if !ok {
+			break
+		}
+		if !budget.addBody(len(pageResp.Body)) {
 			break
 		}
 		pagePrompts, ok := pageResult["prompts"].([]interface{})
 		if !ok {
 			break
 		}
-		promptsRaw = append(promptsRaw, pagePrompts...)
+		taken = budget.takeItems(len(pagePrompts))
+		promptsRaw = append(promptsRaw, pagePrompts[:taken]...)
+		if taken < len(pagePrompts) {
+			break
+		}
 		cursor, more, valid = resourcesListCursor(pageResult)
 		complete = valid && !more
 	}
@@ -95,19 +114,25 @@ func (e *PromptUnauthExecutor) probeSession(ctx context.Context, client *attack.
 
 	// Collect prompt names for evidence.
 	var names []string
+	invalidEntries := false
 	for _, p := range promptsRaw {
 		if pm, ok := p.(map[string]interface{}); ok {
-			if name, ok := pm["name"].(string); ok {
+			if name, ok := pm["name"].(string); ok && name != "" {
 				names = append(names, name)
+				continue
 			}
 		}
+		invalidEntries = true
 	}
 	if len(names) == 0 {
 		return nil, false
 	}
 	evidence := fmt.Sprintf("HTTP %d from %s\nprompts listed: %d (names omitted)", listResp.StatusCode, session.Endpoint, len(names))
 	if !complete {
-		evidence += "\nlisting incomplete: pagination stopped before the final page"
+		evidence += "\nlisting incomplete: stopped before the final page"
+	}
+	if invalidEntries {
+		evidence += "\nlisting incomplete: malformed prompt entries were omitted"
 	}
 
 	findings = append(findings, attack.Finding{
@@ -170,7 +195,7 @@ func (e *PromptUnauthExecutor) probeSession(ctx context.Context, client *attack.
 		findings[0].Evidence += "\nprompt content access not confirmed"
 	}
 
-	return findings, complete && getsComplete
+	return findings, complete && getsComplete && !invalidEntries
 }
 
 // promptListResult distinguishes an auth gate from an unrelated RPC failure.

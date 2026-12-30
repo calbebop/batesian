@@ -9,53 +9,6 @@ import (
 
 const toolListPageCap = 10
 
-const (
-	toolInventoryMaxBytes = 4 << 20
-	toolInventoryMaxItems = 512
-)
-
-type toolInventoryBudget struct {
-	maxBytes, maxItems   int
-	usedBytes, usedItems int
-}
-
-func defaultToolInventoryBudget() toolInventoryBudget {
-	return toolInventoryBudget{maxBytes: toolInventoryMaxBytes, maxItems: toolInventoryMaxItems}
-}
-
-func (b *toolInventoryBudget) remainingBytes() int {
-	return b.maxBytes - b.usedBytes
-}
-
-func (b *toolInventoryBudget) addBody(size int) bool {
-	if size > b.remainingBytes() {
-		return false
-	}
-	b.usedBytes += size
-	return true
-}
-
-func (b *toolInventoryBudget) takeItems(count int) int {
-	remaining := b.maxItems - b.usedItems
-	if count > remaining {
-		count = remaining
-	}
-	b.usedItems += count
-	return count
-}
-
-func boundedToolListPost(ctx context.Context, client *attack.HTTPClient, s mcpSession,
-	id int, params map[string]interface{}, attach func(map[string]string), budget *toolInventoryBudget) (*attack.Response, error) {
-	if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
-		return nil, nil
-	}
-	headers, body := s.request(id, "tools/list", params)
-	if attach != nil {
-		attach(headers)
-	}
-	return client.POSTLimited(ctx, s.Endpoint, headers, body, int64(budget.remainingBytes()))
-}
-
 // listToolPages returns only complete, correlated listings.
 func listToolPages(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int) ([]json.RawMessage, bool) {
 	return listToolPagesWith(ctx, client, s, startID, nil)
@@ -63,7 +16,7 @@ func listToolPages(ctx context.Context, client *attack.HTTPClient, s mcpSession,
 
 func listToolPagesWith(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int,
 	attach func(map[string]string)) ([]json.RawMessage, bool) {
-	budget := defaultToolInventoryBudget()
+	budget := defaultListInventoryBudget()
 	tools, complete := listToolPagesBudgetWith(ctx, client, s, startID, attach, &budget)
 	if !complete {
 		return nil, false
@@ -72,13 +25,13 @@ func listToolPagesWith(ctx context.Context, client *attack.HTTPClient, s mcpSess
 }
 
 func listToolPagesBudgetWith(ctx context.Context, client *attack.HTTPClient, s mcpSession, startID int,
-	attach func(map[string]string), budget *toolInventoryBudget) ([]json.RawMessage, bool) {
+	attach func(map[string]string), budget *listInventoryBudget) ([]json.RawMessage, bool) {
 	tools := make([]json.RawMessage, 0)
 	seen := map[string]bool{}
 	var params map[string]interface{}
 	for page := 0; page < toolListPageCap; page++ {
 		id := startID + page
-		resp, err := boundedToolListPost(ctx, client, s, id, params, attach, budget)
+		resp, err := boundedListPost(ctx, client, s, id, "tools/list", params, attach, budget)
 		if verdict, _ := classifyProbe(resp, err, id); verdict != probeAnswered {
 			return tools, false
 		}

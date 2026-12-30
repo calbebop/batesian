@@ -383,6 +383,12 @@ func resourceTemplateRefs(ctx context.Context, client *attack.HTTPClient, sessio
 
 // completionListItems retains observed entries when a later page fails.
 func completionListItems(ctx context.Context, client *attack.HTTPClient, session mcpSession, nextID *int, method, field string) ([]interface{}, completionDiscoveryVerdict) {
+	budget := defaultListInventoryBudget()
+	return completionListItemsBudget(ctx, client, session, nextID, method, field, &budget)
+}
+
+func completionListItemsBudget(ctx context.Context, client *attack.HTTPClient, session mcpSession,
+	nextID *int, method, field string, budget *listInventoryBudget) ([]interface{}, completionDiscoveryVerdict) {
 	const maxPages = 10
 	var items []interface{}
 	var params map[string]interface{}
@@ -390,7 +396,7 @@ func completionListItems(ctx context.Context, client *attack.HTTPClient, session
 	for page := 0; page < maxPages; page++ {
 		id := *nextID
 		*nextID = id + 1
-		body, verdict := rpcResult(ctx, client, session, id, method, params)
+		body, verdict := rpcResult(ctx, client, session, id, method, params, budget)
 		if verdict != completionDiscoveryComplete {
 			if page == 0 {
 				return nil, verdict
@@ -401,7 +407,11 @@ func completionListItems(ctx context.Context, client *attack.HTTPClient, session
 		if !ok {
 			return items, completionDiscoveryIncomplete
 		}
-		items = append(items, pageItems...)
+		taken := budget.takeItems(len(pageItems))
+		items = append(items, pageItems[:taken]...)
+		if taken < len(pageItems) {
+			return items, completionDiscoveryIncomplete
+		}
 		cursor, more, valid := resourcesListCursor(body)
 		if !valid {
 			return items, completionDiscoveryIncomplete
@@ -419,8 +429,12 @@ func completionListItems(ctx context.Context, client *attack.HTTPClient, session
 }
 
 // rpcResult returns a correlated, complete result object from a list call.
-func rpcResult(ctx context.Context, client *attack.HTTPClient, session mcpSession, id int, method string, params map[string]interface{}) (map[string]interface{}, completionDiscoveryVerdict) {
-	resp, err := session.post(ctx, client, id, method, params)
+func rpcResult(ctx context.Context, client *attack.HTTPClient, session mcpSession, id int, method string,
+	params map[string]interface{}, budget *listInventoryBudget) (map[string]interface{}, completionDiscoveryVerdict) {
+	resp, err := boundedListPost(ctx, client, session, id, method, params, nil, budget)
+	if resp != nil && err == nil && !budget.addBody(len(resp.Body)) {
+		return nil, completionDiscoveryIncomplete
+	}
 	verdict, body := classifyProbe(resp, err, id)
 	if verdict == probeRejected {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {

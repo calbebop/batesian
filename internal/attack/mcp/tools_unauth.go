@@ -38,12 +38,12 @@ func (e *ToolsUnauthExecutor) Execute(ctx context.Context, target string, opts a
 // determined is false when the wire returned no usable verdict.
 func (e *ToolsUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession,
 	state *attack.BindingState) (findings []attack.Finding, determined bool) {
-	budget := defaultToolInventoryBudget()
+	budget := defaultListInventoryBudget()
 	return e.probeSessionBudget(ctx, client, session, state, &budget)
 }
 
 func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient, session mcpSession,
-	state *attack.BindingState, budget *toolInventoryBudget) (findings []attack.Finding, determined bool) {
+	state *attack.BindingState, budget *listInventoryBudget) (findings []attack.Finding, determined bool) {
 	notApplicable := false
 	defer func() {
 		outcome := attack.BindingOutcome{
@@ -66,7 +66,7 @@ func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *at
 	}
 
 	// Request tools/list without a bearer token.
-	listResp, err := boundedToolListPost(ctx, client, session, 3, nil, nil, budget)
+	listResp, err := boundedListPost(ctx, client, session, 3, "tools/list", nil, nil, budget)
 	verdict, listBody := classifyProbe(listResp, err, 3)
 	if verdict != probeAnswered {
 		return nil, listResp != nil && err == nil &&
@@ -108,7 +108,7 @@ func (e *ToolsUnauthExecutor) probeSessionBudget(ctx context.Context, client *at
 			break
 		}
 		seen[cursor] = true
-		pageResp, pageErr := boundedToolListPost(ctx, client, session, 3+page,
+		pageResp, pageErr := boundedListPost(ctx, client, session, 3+page, "tools/list",
 			map[string]interface{}{"cursor": cursor}, nil, budget)
 		pageVerdict, pageBody := classifyProbe(pageResp, pageErr, 3+page)
 		if pageVerdict != probeAnswered {

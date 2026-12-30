@@ -400,6 +400,9 @@ matched pattern is cited without copying resource content into the finding.
 
 Up to five resources are read, stopping at the first one that matches, and the
 finding reports its position in the list. Resource URIs and content are omitted.
+The list is capped at 4 MiB and 512 entries across ten pages per wire. Observed
+resources remain findings if the list is incomplete; the rule outcome is
+inconclusive.
 Reading only the first would leave the severity to the server's list order, so
 a public README listed ahead of database credentials could hide a concerning
 read. The evidence states how many resources were examined and listed, so a
@@ -441,9 +444,10 @@ well is **medium**. Both are indicators until the intended access policy is
 known. An exact `expected_denials` entry for `mcp.prompts.list` or
 `mcp.prompts.get` can confirm the matching observation. A server that requires
 auth, or does not implement `prompts/list`, produces no finding.
-Pagination follows at most ten pages. A malformed cursor, non-authorization
-JSON-RPC error or interrupted read leaves the verdict incomplete; observed
-content access remains in the findings, but prompt text and names are omitted.
+Pagination is capped at 4 MiB and 512 entries across ten pages per wire. A
+malformed cursor, non-authorization JSON-RPC error or interrupted read leaves
+the verdict incomplete; observed content access remains in the findings, but
+prompt text and names are omitted.
 
 ---
 
@@ -486,7 +490,8 @@ prompt names, argument names, and resource URI templates are also omitted.
 An exact `expected_denials` entry for `mcp.completion.complete` can confirm a
 result or value disclosure, but not an error response.
 The rule falls back to a synthetic reference when discovery is unavailable.
-Prompt and resource-template discovery follows pagination for up to ten pages.
+Prompt and resource-template discovery is capped at 4 MiB and 512 entries
+per list across ten pages.
 Malformed entries, failed pages, repeated cursors, and the reference cap leave the
 inventory incomplete; observed disclosures remain findings with that limitation
 in evidence. If no probe establishes reachability, incomplete discovery is

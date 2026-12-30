@@ -58,12 +58,21 @@ func (e *ResourcesUnauthExecutor) Execute(ctx context.Context, target string, op
 
 // The list response sets the verdict; later reads only refine the finding.
 func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession) (findings []attack.Finding, determined bool) {
+	budget := defaultListInventoryBudget()
+	return e.probeSessionBudget(ctx, client, session, &budget)
+}
+
+func (e *ResourcesUnauthExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient,
+	session mcpSession, budget *listInventoryBudget) (findings []attack.Finding, determined bool) {
 	// Step 1: resources/list - enumerate available resources
-	listResp, err := session.post(ctx, client, 3, "resources/list", nil)
+	listResp, err := boundedListPost(ctx, client, session, 3, "resources/list", nil, nil, budget)
 	verdict, listBody := classifyProbe(listResp, err, 3)
 	if verdict != probeAnswered {
 		return nil, listResp != nil && err == nil &&
 			(listResp.StatusCode == http.StatusUnauthorized || listResp.StatusCode == http.StatusForbidden)
+	}
+	if !budget.addBody(len(listResp.Body)) {
+		return nil, false
 	}
 
 	if errObj, ok := listBody["error"].(map[string]interface{}); ok {
@@ -87,22 +96,28 @@ func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *atta
 	if !ok {
 		return nil, false
 	}
+	taken := budget.takeItems(len(resourcesRaw))
+	capped := taken < len(resourcesRaw)
+	resourcesRaw = resourcesRaw[:taken]
 
 	cursor, more, validCursor := resourcesListCursor(result)
-	complete := validCursor && !more
+	complete := validCursor && !more && !capped
 	seen := map[string]bool{}
 	nextID := 4
-	for p := 1; p < 10 && more; p++ {
+	for p := 1; p < 10 && more && !capped; p++ {
 		if seen[cursor] {
 			break
 		}
 		seen[cursor] = true
 		pageID := nextID
 		nextID++
-		pageResp, pageErr := session.post(ctx, client, pageID, "resources/list",
-			map[string]interface{}{"cursor": cursor})
+		pageResp, pageErr := boundedListPost(ctx, client, session, pageID, "resources/list",
+			map[string]interface{}{"cursor": cursor}, nil, budget)
 		pageVerdict, pageBody := classifyProbe(pageResp, pageErr, pageID)
 		if pageVerdict != probeAnswered {
+			break
+		}
+		if !budget.addBody(len(pageResp.Body)) {
 			break
 		}
 		if _, hasErr := pageBody["error"]; hasErr {
@@ -119,7 +134,11 @@ func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *atta
 		if !ok {
 			break
 		}
-		resourcesRaw = append(resourcesRaw, pageResources...)
+		taken = budget.takeItems(len(pageResources))
+		resourcesRaw = append(resourcesRaw, pageResources[:taken]...)
+		if taken < len(pageResources) {
+			break
+		}
 		cursor, more, validCursor = resourcesListCursor(pageResult)
 		if !validCursor {
 			break
@@ -151,7 +170,7 @@ func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *atta
 	}
 	evidence := fmt.Sprintf("HTTP %d from %s\nresources listed: %d (URIs omitted)", listResp.StatusCode, session.Endpoint, len(uris))
 	if !complete {
-		evidence += "\nlisting incomplete: pagination stopped before the final page"
+		evidence += "\nlisting incomplete: stopped before the final page"
 	}
 	if invalidEntries {
 		evidence += "\nlisting incomplete: malformed resource entries were omitted"
@@ -180,7 +199,7 @@ func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *atta
 	}
 	if read == nil {
 		findings[0].Evidence += "\nresource content access not confirmed"
-		return findings, true
+		return findings, complete && !invalidEntries
 	}
 
 	// A readable public resource may be intentional. A credential pattern raises
@@ -214,7 +233,7 @@ func (e *ResourcesUnauthExecutor) probeSession(ctx context.Context, client *atta
 		TargetURL:   session.Endpoint,
 	})
 
-	return findings, true
+	return findings, complete && !invalidEntries
 }
 
 // resourceRead is one successfully read resource.
