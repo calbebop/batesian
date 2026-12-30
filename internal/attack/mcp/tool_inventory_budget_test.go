@@ -76,7 +76,7 @@ func TestToolInventoryItemBudgetAcrossUniqueCursors(t *testing.T) {
 		5: {wantCursor: budgetCursor("cursor-4"), tools: []interface{}{budgetTool("third", "safe")}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 2}
 	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
 	if complete || len(tools) != 2 || calls.Load() != 2 || budget.usedItems != 2 {
 		t.Fatalf("complete=%v tools=%d calls=%d budget=%+v", complete, len(tools), calls.Load(), budget)
@@ -90,7 +90,7 @@ func TestToolInventoryItemBudgetKeepsPagePrefix(t *testing.T) {
 		}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 2}
 	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
 	if complete || len(tools) != 2 || calls.Load() != 1 || budget.usedItems != 2 ||
 		!strings.Contains(string(tools[0]), `"first"`) || strings.Contains(string(tools[1]), `"third"`) {
@@ -103,7 +103,7 @@ func TestToolInventoryNullTerminalCursor(t *testing.T) {
 		3: {tools: []interface{}{budgetTool("first", "safe")}, nextNull: true},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 2}
 	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
 	if !complete || len(tools) != 1 || calls.Load() != 1 {
 		t.Fatalf("complete=%v tools=%d calls=%d", complete, len(tools), calls.Load())
@@ -115,7 +115,7 @@ func TestToolInventoryByteBudgetBeforeParsing(t *testing.T) {
 		3: {tools: []interface{}{budgetTool("large", strings.Repeat("x", 200))}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 96, maxItems: 10}
+	budget := listInventoryBudget{maxBytes: 96, maxItems: 10}
 	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
 	if complete || len(tools) != 0 || calls.Load() != 1 || budget.usedBytes != 0 {
 		t.Fatalf("complete=%v tools=%d calls=%d budget=%+v", complete, len(tools), calls.Load(), budget)
@@ -135,7 +135,7 @@ func TestToolInventoryByteBudgetAcrossUniqueCursors(t *testing.T) {
 		5: {wantCursor: budgetCursor("cursor-4"), tools: []interface{}{budgetTool("third", "safe")}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: len(encoded) + 6, maxItems: 10}
+	budget := listInventoryBudget{maxBytes: len(encoded) + 6, maxItems: 10}
 	tools, complete := listToolPagesBudgetWith(t.Context(), budgetToolClient(server), budgetToolSession(server), 3, nil, &budget)
 	if complete || len(tools) != 1 || calls.Load() != 2 || budget.usedBytes != len(encoded)+1 {
 		t.Fatalf("complete=%v tools=%d calls=%d budget=%+v", complete, len(tools), calls.Load(), budget)
@@ -150,7 +150,7 @@ func TestToolPoisoningBudgetAcrossRepeatedReads(t *testing.T) {
 		14: {wantCursor: budgetCursor("cursor-13"), tools: []interface{}{budgetTool("second", "safe")}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 3}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 3}
 	executor := NewToolPoisoningExecutor(attack.RuleContext{ID: "mcp-tool-poisoning-001"})
 	findings, complete := executor.probeSessionBudget(context.Background(), budgetToolClient(server), budgetToolSession(server), &budget)
 	if complete || calls.Load() != 3 || budget.usedItems != 3 {
@@ -173,7 +173,7 @@ func TestToolPoisoningBudgetKeepsPagePrefix(t *testing.T) {
 		}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 1}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 1}
 	executor := NewToolPoisoningExecutor(attack.RuleContext{ID: "mcp-tool-poisoning-001"})
 	findings, complete := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), &budget)
 	if complete || calls.Load() != 1 || len(findings) != 1 || !strings.Contains(findings[0].Title, "hidden characters") {
@@ -188,7 +188,7 @@ func TestToolsUnauthBudgetKeepsObservedCount(t *testing.T) {
 		5: {wantCursor: budgetCursor("cursor-4"), tools: []interface{}{budgetTool("third", "safe")}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 2}
 	executor := NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"})
 	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
 	if determined || calls.Load() != 2 || len(findings) != 1 ||
@@ -204,7 +204,7 @@ func TestToolsUnauthBudgetKeepsPagePrefix(t *testing.T) {
 		}},
 	})
 	defer server.Close()
-	budget := toolInventoryBudget{maxBytes: 10000, maxItems: 2}
+	budget := listInventoryBudget{maxBytes: 10000, maxItems: 2}
 	executor := NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"})
 	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
 	if determined || calls.Load() != 1 || len(findings) != 1 ||
@@ -214,13 +214,13 @@ func TestToolsUnauthBudgetKeepsPagePrefix(t *testing.T) {
 }
 
 func TestToolsUnauthDefaultBudgetKeepsLargePageFinding(t *testing.T) {
-	tools := make([]interface{}, toolInventoryMaxItems+1)
+	tools := make([]interface{}, listInventoryMaxItems+1)
 	for i := range tools {
 		tools[i] = budgetTool("tool", "safe")
 	}
 	server, calls := budgetToolFixture(t, map[int]budgetToolPage{3: {tools: tools}})
 	defer server.Close()
-	budget := defaultToolInventoryBudget()
+	budget := defaultListInventoryBudget()
 	executor := NewToolsUnauthExecutor(attack.RuleContext{ID: "mcp-tools-unauth-001"})
 	findings, determined := executor.probeSessionBudget(t.Context(), budgetToolClient(server), budgetToolSession(server), nil, &budget)
 	if determined || calls.Load() != 1 || len(findings) != 1 ||

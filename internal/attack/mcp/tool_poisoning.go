@@ -60,12 +60,12 @@ func (e *ToolPoisoningExecutor) Execute(ctx context.Context, target string, opts
 }
 
 func (e *ToolPoisoningExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, session mcpSession) ([]attack.Finding, bool) {
-	budget := defaultToolInventoryBudget()
+	budget := defaultListInventoryBudget()
 	return e.probeSessionBudget(ctx, client, session, &budget)
 }
 
 func (e *ToolPoisoningExecutor) probeSessionBudget(ctx context.Context, client *attack.HTTPClient,
-	session mcpSession, budget *toolInventoryBudget) ([]attack.Finding, bool) {
+	session mcpSession, budget *listInventoryBudget) ([]attack.Finding, bool) {
 	if !session.ServerSupports("tools") {
 		return nil, true
 	}

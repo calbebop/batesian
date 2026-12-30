@@ -480,8 +480,8 @@ func TestResourcesUnauth_PartialListingRetainsFinding(t *testing.T) {
 	defer ts.Close()
 
 	findings, err := mcpattack.NewResourcesUnauthExecutor(resourcesRC()).Execute(context.Background(), ts.URL, testOpts())
-	if err != nil || len(findings) != 2 || !followed.Load() || !distinctRead.Load() {
-		t.Fatalf("expected first-page findings and a distinct read ID, got findings=%+v err=%v followed=%t read=%t",
+	if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 2 || !followed.Load() || !distinctRead.Load() {
+		t.Fatalf("expected incomplete first-page findings and a distinct read ID, got findings=%+v err=%v followed=%t read=%t",
 			findings, err, followed.Load(), distinctRead.Load())
 	}
 	if !strings.Contains(findings[0].Evidence, "listing incomplete") {
@@ -516,9 +516,9 @@ func TestResourcesUnauth_ListOutcomes(t *testing.T) {
 		{"null cursor", reply{result: map[string]interface{}{"resources": empty, "nextCursor": nil}}, reply{}, false, false, 0, false, 1},
 		{"invalid first cursor", reply{result: map[string]interface{}{"resources": empty, "nextCursor": 7}}, reply{}, false, true, 0, false, 1},
 		{"invalid later cursor", reply{result: map[string]interface{}{"resources": empty, "nextCursor": "more"}}, reply{result: map[string]interface{}{"resources": empty, "nextCursor": 7}}, false, true, 0, false, 2},
-		{"unfinished later result", reply{result: map[string]interface{}{"resources": resource, "nextCursor": "more"}}, reply{result: map[string]interface{}{"resultType": "input_required", "resources": empty}}, false, false, 2, true, 2},
-		{"partial list with invalid cursor", reply{result: map[string]interface{}{"resources": resource, "nextCursor": "more"}}, reply{result: map[string]interface{}{"resources": empty, "nextCursor": 7}}, false, false, 2, true, 2},
-		{"mixed malformed entries", reply{result: map[string]interface{}{"resources": append(resource, map[string]interface{}{"name": "missing URI"})}}, reply{}, false, false, 2, true, 1},
+		{"unfinished later result", reply{result: map[string]interface{}{"resources": resource, "nextCursor": "more"}}, reply{result: map[string]interface{}{"resultType": "input_required", "resources": empty}}, false, true, 2, true, 2},
+		{"partial list with invalid cursor", reply{result: map[string]interface{}{"resources": resource, "nextCursor": "more"}}, reply{result: map[string]interface{}{"resources": empty, "nextCursor": 7}}, false, true, 2, true, 2},
+		{"mixed malformed entries", reply{result: map[string]interface{}{"resources": append(resource, map[string]interface{}{"name": "missing URI"})}}, reply{}, false, true, 2, true, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
