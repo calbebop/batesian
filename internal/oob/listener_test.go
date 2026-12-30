@@ -2,7 +2,9 @@ package oob
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +47,65 @@ func TestWaitForMarker_EmptyMarkerMatchesAny(t *testing.T) {
 
 	if _, ok := l.WaitForMarker(context.Background(), time.Second, ""); !ok {
 		t.Error("empty marker should match any callback")
+	}
+}
+
+func TestListenerFiltersUnrelatedCallbacksBeforeQueueing(t *testing.T) {
+	l := New()
+	if _, err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Stop(context.Background()) })
+	l.ExpectMarker("/expected-")
+	_, port, err := net.SplitHostPort(l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://127.0.0.1:" + port
+	for i := 0; i < 70; i++ {
+		resp, err := http.Get(base + "/stray-" + strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	resp, err := http.Get(base + "/expected-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cb, ok := l.WaitForMarker(context.Background(), time.Second, "/expected-")
+	if !ok || cb.URL != "/expected-1" {
+		t.Fatalf("matching callback was dropped after stray traffic: %+v", cb)
+	}
+}
+
+func TestListenerRejectsOversizedHeaders(t *testing.T) {
+	l := New()
+	if _, err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Stop(context.Background()) })
+	l.ExpectMarker("/expected-")
+	_, port, err := net.SplitHostPort(l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/expected-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Fill", strings.Repeat("x", 32<<10))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("oversized callback returned HTTP %d", resp.StatusCode)
+	}
+	if _, ok := l.WaitForMarker(context.Background(), 20*time.Millisecond, "/expected-"); ok {
+		t.Fatal("oversized callback entered the queue")
 	}
 }
 

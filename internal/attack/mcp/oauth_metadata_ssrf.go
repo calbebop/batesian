@@ -65,6 +65,9 @@ func (e *OAuthMetadataSSRFExecutor) probeIssuer(ctx context.Context, opts attack
 			}()
 		}
 	}
+	if listener != nil {
+		listener.ExpectMarker("batesian-" + vars.RandID)
+	}
 
 	// Build a registration whose URL metadata fields all target the OOB listener,
 	// each with a field-specific marker path.

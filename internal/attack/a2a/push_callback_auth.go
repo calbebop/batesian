@@ -55,6 +55,9 @@ func (e *PushCallbackAuthExecutor) Execute(ctx context.Context, target string, o
 		}
 		vars = attack.NewVars(target, listenerURL)
 	}
+	if listener != nil {
+		listener.ExpectMarker("/batesian-oob-" + vars.RandID)
+	}
 
 	client := attack.NewHTTPClient(opts, vars)
 	var registration *pushRegistration

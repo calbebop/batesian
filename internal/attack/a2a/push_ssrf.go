@@ -56,6 +56,9 @@ func (e *PushSSRFExecutor) Execute(ctx context.Context, target string, opts atta
 		}
 		vars = attack.NewVars(target, listenerURL)
 	}
+	if listener != nil {
+		listener.ExpectMarker("batesian-" + vars.RandID)
+	}
 
 	client := attack.NewHTTPClient(opts, vars)
 	var registration *pushRegistration

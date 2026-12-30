@@ -5,11 +5,8 @@
 // routable IP). For testing targets that cannot reach the scanning host, use an
 // external OOB server (--oob-url flag) instead.
 //
-// The listener binds all interfaces and accepts any inbound request, so callers
-// MUST correlate a callback to their own probe via the per-run marker embedded in
-// the callback path (see WaitForMarker). An unrelated inbound request on the port
-// (a port scanner, another host) is otherwise indistinguishable from a genuine
-// target callback and would produce a false positive.
+// The listener binds all interfaces. Rules arm a per-probe marker before sending
+// a callback URL; WaitForMarker checks the marker again when reading the queue.
 package oob
 
 import (
@@ -40,6 +37,8 @@ type Listener struct {
 	callbacks chan Callback
 	mu        sync.Mutex
 	started   bool
+	markerMu  sync.RWMutex
+	marker    string
 }
 
 // New creates a Listener that will bind to a random available port on all interfaces.
@@ -69,9 +68,10 @@ func (l *Listener) Start() (string, error) {
 	mux.HandleFunc("/", l.handleCallback)
 
 	srv := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
+		Handler:        mux,
+		ReadTimeout:    5 * time.Second,
+		WriteTimeout:   5 * time.Second,
+		MaxHeaderBytes: 16 << 10,
 	}
 	l.server = srv
 	l.ln = ln
@@ -109,6 +109,13 @@ func (l *Listener) urlLocked() string {
 	}
 	ip := outboundIP()
 	return fmt.Sprintf("http://%s:%s", ip, port)
+}
+
+// ExpectMarker drops unrelated requests before they enter the callback queue.
+func (l *Listener) ExpectMarker(marker string) {
+	l.markerMu.Lock()
+	l.marker = marker
+	l.markerMu.Unlock()
 }
 
 // WaitForMarker blocks until a callback whose request URI contains marker
@@ -166,10 +173,20 @@ func (l *Listener) Stop(ctx context.Context) error {
 	l.ln = nil
 	l.addr = ""
 	l.started = false
+	l.markerMu.Lock()
+	l.marker = ""
+	l.markerMu.Unlock()
 	return err
 }
 
 func (l *Listener) handleCallback(w http.ResponseWriter, r *http.Request) {
+	l.markerMu.RLock()
+	marker := l.marker
+	l.markerMu.RUnlock()
+	if marker != "" && !strings.Contains(r.RequestURI, marker) {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16)) //nolint:errcheck // best-effort; partial body still valuable
 	cb := Callback{
 		Method:  r.Method,
