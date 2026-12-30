@@ -809,6 +809,11 @@ func TestTaskIDOR_ListWithoutOwnerTaskIsInconclusive(t *testing.T) {
 }
 
 func TestTaskIDOR_TaskListRequiresOwnerEvidence(t *testing.T) {
+	oversizedIDs := make([]string, 1001)
+	for i := range oversizedIDs {
+		oversizedIDs[i] = fmt.Sprintf("task-%d", i)
+	}
+	oversizedIDs[len(oversizedIDs)-1] = "task-owner"
 	tests := []struct {
 		name         string
 		anonCreate   bool
@@ -819,6 +824,7 @@ func TestTaskIDOR_TaskListRequiresOwnerEvidence(t *testing.T) {
 	}{
 		{name: "anonymous task only", anonCreate: true, listedIDs: []string{"task-anon"}},
 		{name: "authenticated owner exposed", listedIDs: []string{"task-owner", "task-other"}, wantFinding: true},
+		{name: "oversized anonymous list", listedIDs: oversizedIDs, inconclusive: true},
 		{name: "empty list", listedIDs: nil},
 		{name: "other task has unknown owner", listedIDs: []string{"task-other"}, inconclusive: true},
 		{name: "anonymous task plus unknown task", anonCreate: true, listedIDs: []string{"task-anon", "task-other"}, inconclusive: true},

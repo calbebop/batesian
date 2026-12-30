@@ -462,6 +462,26 @@ func TestHTTPClient_LargeBodyIsNotTruncated(t *testing.T) {
 	}
 }
 
+func TestHTTPClientGETLimitedDoesNotChangeOtherRequests(t *testing.T) {
+	payload := strings.Repeat("x", 128)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer srv.Close()
+	client := attack.NewUnauthHTTPClient(attack.Options{TimeoutSeconds: 5}, attack.NewVars(srv.URL, ""))
+	if _, err := client.GETLimited(t.Context(), srv.URL, nil, 64); err == nil ||
+		!strings.Contains(err.Error(), "read limit") {
+		t.Fatalf("bounded GET error = %v, want read-limit error", err)
+	}
+	resp, err := client.GET(t.Context(), srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Body) != len(payload) {
+		t.Fatalf("later GET body length = %d, want %d", len(resp.Body), len(payload))
+	}
+}
+
 // Over the limit is an explicit error, not a quietly shortened body. Returning a
 // truncated body would be indistinguishable from a server sending malformed JSON.
 func TestHTTPClient_OverLimitBodyIsAnError(t *testing.T) {
