@@ -36,7 +36,7 @@ func TestJSONRPCTaskListItemBudget(t *testing.T) {
 	defer srv.Close()
 
 	client := attack.NewUnauthHTTPClient(attack.Options{TimeoutSeconds: 5}, attack.NewVars(srv.URL, ""))
-	budget := taskListBudget{maxBytes: 1024, maxItems: 1}
+	budget := listBudget{maxBytes: 1024, maxItems: 1}
 	listing := listJSONRPCTasksBudget(t.Context(), client, srv.URL, nil, "r", "target", "p", false, &budget)
 	if listing.outcome != listIncomplete || len(listing.ids) != 0 || requests.Load() != 1 {
 		t.Fatalf("listing = %+v, requests = %d; want incomplete after one page", listing, requests.Load())
@@ -52,7 +52,7 @@ func TestJSONRPCTaskListReadLimitStopsFallback(t *testing.T) {
 	defer srv.Close()
 
 	client := attack.NewUnauthHTTPClient(attack.Options{TimeoutSeconds: 5}, attack.NewVars(srv.URL, ""))
-	budget := taskListBudget{maxBytes: 64, maxItems: 10}
+	budget := listBudget{maxBytes: 64, maxItems: 10}
 	listing := listJSONRPCTasksBudget(t.Context(), client, srv.URL, nil, "r", "target", "p", true, &budget)
 	if listing.outcome != listIncomplete || requests.Load() != 1 {
 		t.Fatalf("listing = %+v, requests = %d; want incomplete without fallback", listing, requests.Load())
@@ -75,7 +75,7 @@ func TestRESTTaskListCumulativeByteBudget(t *testing.T) {
 	defer srv.Close()
 
 	client := attack.NewUnauthHTTPClient(attack.Options{TimeoutSeconds: 5}, attack.NewVars(srv.URL, ""))
-	budget := taskListBudget{maxBytes: len(first) + len(second) - 1, maxItems: 10}
+	budget := listBudget{maxBytes: len(first) + len(second) - 1, maxItems: 10}
 	executor := &TaskEnumerationExecutor{}
 	ids, outcome := executor.listRESTTasksBudget(t.Context(), client, srv.URL, nil, "target", &budget)
 	if outcome != listIncomplete || len(ids) != 0 || requests.Load() != 2 {

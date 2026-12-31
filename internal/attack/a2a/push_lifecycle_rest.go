@@ -237,9 +237,18 @@ func restLifecycleConfigFields(body []byte, taskID, version string) (string, str
 
 func (e *PushLifecycleExecutor) listRESTConfigs(ctx context.Context, client *attack.HTTPClient,
 	configURL string, headers map[string]string, taskID, configID, markerURL, version string) listAccess {
+	budget := defaultListBudget()
+	return e.listRESTConfigsBudget(ctx, client, configURL, headers, taskID, configID, markerURL, version, &budget)
+}
+
+func (e *PushLifecycleExecutor) listRESTConfigsBudget(ctx context.Context, client *attack.HTTPClient,
+	configURL string, headers map[string]string, taskID, configID, markerURL, version string, budget *listBudget) listAccess {
 	token := ""
 	seen := map[string]bool{}
 	for range 8 {
+		if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+			return listAccess{}
+		}
 		requestURL := configURL
 		if version == "1.0" {
 			parsed, err := url.Parse(configURL)
@@ -254,8 +263,11 @@ func (e *PushLifecycleExecutor) listRESTConfigs(ctx context.Context, client *att
 			parsed.RawQuery = query.Encode()
 			requestURL = parsed.String()
 		}
-		resp, err := client.GET(ctx, requestURL, headers)
+		resp, err := client.GETLimited(ctx, requestURL, headers, budget.remainingBytes())
 		if err != nil || resp == nil {
+			return listAccess{}
+		}
+		if !budget.addBody(len(resp.Body)) {
 			return listAccess{}
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
@@ -288,6 +300,9 @@ func (e *PushLifecycleExecutor) listRESTConfigs(ctx context.Context, client *att
 				token = ""
 			}
 		} else if json.Unmarshal(resp.Body, &entries) != nil || entries == nil {
+			return listAccess{}
+		}
+		if !budget.addItems(len(entries)) {
 			return listAccess{}
 		}
 		for _, entry := range entries {

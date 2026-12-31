@@ -282,6 +282,12 @@ type listAccess struct {
 
 func (e *PushLifecycleExecutor) listConfigs(ctx context.Context, c *attack.HTTPClient, endpoint string, headers map[string]string,
 	taskID string, set pushSet, markerURL, suffix string) listAccess {
+	budget := defaultListBudget()
+	return e.listConfigsBudget(ctx, c, endpoint, headers, taskID, set, markerURL, suffix, &budget)
+}
+
+func (e *PushLifecycleExecutor) listConfigsBudget(ctx context.Context, c *attack.HTTPClient, endpoint string, headers map[string]string,
+	taskID string, set pushSet, markerURL, suffix string, budget *listBudget) listAccess {
 	method := "tasks/pushNotificationConfig/list"
 	if set.v1 {
 		method = "ListTaskPushNotificationConfigs"
@@ -289,6 +295,9 @@ func (e *PushLifecycleExecutor) listConfigs(ctx context.Context, c *attack.HTTPC
 	token := ""
 	seen := map[string]bool{}
 	for page := range 8 {
+		if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+			return listAccess{}
+		}
 		params := map[string]interface{}{"id": taskID}
 		if set.v1 {
 			params = map[string]interface{}{"taskId": taskID, "pageSize": 25}
@@ -297,10 +306,13 @@ func (e *PushLifecycleExecutor) listConfigs(ctx context.Context, c *attack.HTTPC
 			}
 		}
 		requestID := fmt.Sprintf("batesian-pl-list-%s-%d", suffix, page)
-		resp, err := c.POST(ctx, endpoint, pushBindingHeaders(headers, set.v1), map[string]interface{}{
+		resp, err := c.POSTLimited(ctx, endpoint, pushBindingHeaders(headers, set.v1), map[string]interface{}{
 			"jsonrpc": "2.0", "id": requestID, "method": method, "params": params,
-		})
+		}, budget.remainingBytes())
 		if err != nil || resp == nil {
+			return listAccess{}
+		}
+		if !budget.addBody(len(resp.Body)) {
 			return listAccess{}
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
@@ -329,6 +341,7 @@ func (e *PushLifecycleExecutor) listConfigs(ctx context.Context, c *attack.HTTPC
 		}
 		var entries []json.RawMessage
 		if set.v1 {
+			token = ""
 			result = bytes.TrimSpace(result)
 			var pageResult map[string]json.RawMessage
 			if len(result) == 0 || result[0] != '{' || json.Unmarshal(result, &pageResult) != nil {
@@ -347,6 +360,9 @@ func (e *PushLifecycleExecutor) listConfigs(ctx context.Context, c *attack.HTTPC
 				}
 			}
 		} else if json.Unmarshal(result, &entries) != nil || entries == nil {
+			return listAccess{}
+		}
+		if !budget.addItems(len(entries)) {
 			return listAccess{}
 		}
 		for _, raw := range entries {

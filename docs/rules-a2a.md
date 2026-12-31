@@ -730,9 +730,10 @@ before comparing push-config access. It checks both principal directions for
 list and delete access. A List finding requires the marker ID and URL in a
 correlated response. A Delete finding requires a correlated success and owner
 readback showing the marker is gone while the task still exists. The rule follows
-up to eight v1.0 list pages and detects repeated page tokens. It never deletes a
-pre-existing config and records cleanup of each scanner-created config. Reused
-task IDs and failed task creation leave that direction inconclusive.
+up to eight v1.0 list pages with a 4 MiB response budget and 1,000 configs per
+listing. Exceeded limits are inconclusive. It detects repeated page tokens,
+never deletes a pre-existing config, and records cleanup of each scanner-created
+config. Reused task IDs and failed task creation leave that direction inconclusive.
 Findings omit callback URLs and task and config IDs; the target-object list
 keeps IDs needed for cleanup.
 Because an agent may grant push-config access separately from task reads, a

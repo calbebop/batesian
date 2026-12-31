@@ -496,7 +496,7 @@ func (e *TaskIDORExecutor) probeTaskList(ctx context.Context, unauthClient, card
 		ctx := withHTTPJSONInterface(ctx, le.iface)
 		next := ""
 		seen := map[string]bool{}
-		budget := defaultTaskListBudget()
+		budget := defaultListBudget()
 		for page := 0; page < maxTaskListPages; page++ {
 			if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
 				probe.unverified = true

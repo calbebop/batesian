@@ -266,12 +266,12 @@ type taskListing struct {
 // listJSONRPCTasks walks bounded pages until the task is found or the list ends.
 func listJSONRPCTasks(ctx context.Context, c *attack.HTTPClient, endpoint string,
 	extraHeaders map[string]string, randID, wantedID, phase string, legacyFallback bool) taskListing {
-	budget := defaultTaskListBudget()
+	budget := defaultListBudget()
 	return listJSONRPCTasksBudget(ctx, c, endpoint, extraHeaders, randID, wantedID, phase, legacyFallback, &budget)
 }
 
 func listJSONRPCTasksBudget(ctx context.Context, c *attack.HTTPClient, endpoint string,
-	extraHeaders map[string]string, randID, wantedID, phase string, legacyFallback bool, budget *taskListBudget) taskListing {
+	extraHeaders map[string]string, randID, wantedID, phase string, legacyFallback bool, budget *listBudget) taskListing {
 	type attempt struct {
 		method  string
 		headers map[string]string
@@ -357,12 +357,12 @@ func listJSONRPCTasksBudget(ctx context.Context, c *attack.HTTPClient, endpoint 
 
 func (e *TaskEnumerationExecutor) listRESTTasks(ctx context.Context, c *attack.HTTPClient, endpoint string,
 	headers map[string]string, wantedID string) ([]string, listOutcome) {
-	budget := defaultTaskListBudget()
+	budget := defaultListBudget()
 	return e.listRESTTasksBudget(ctx, c, endpoint, headers, wantedID, &budget)
 }
 
 func (e *TaskEnumerationExecutor) listRESTTasksBudget(ctx context.Context, c *attack.HTTPClient, endpoint string,
-	headers map[string]string, wantedID string, budget *taskListBudget) ([]string, listOutcome) {
+	headers map[string]string, wantedID string, budget *listBudget) ([]string, listOutcome) {
 	base, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, listIncomplete
