@@ -952,10 +952,12 @@ both be denied. Only then does the rule replay the owner token with the same
 list filters and look for the exact task ID and private marker.
 
 The rule checks both principal directions on A2A v1 JSON-RPC and advertised
-HTTP+JSON bindings. Missing tokens, unstable or incomplete pagination, an
-unavailable task history, and ambiguous read controls are **not tested**. Task
-IDs, markers, and page tokens are omitted from findings. The created tasks may
-remain on the target because A2A has no task deletion operation.
+HTTP+JSON bindings. Each list walk has a 4 MiB response budget; task create
+and direct-read responses are capped at 4 MiB each. Missing tokens, exceeded
+limits, unstable or incomplete pagination, an unavailable task history, and
+ambiguous read controls are **not tested**. Task IDs, markers, and page tokens
+are omitted from findings. The created tasks may remain on the target because
+A2A has no task deletion operation.
 
 ---
 

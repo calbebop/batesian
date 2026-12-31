@@ -152,6 +152,15 @@ func parseCursorPage(raw []byte) (cursorPage, bool) {
 }
 
 func (w cursorWire) list(ctx context.Context, c *attack.HTTPClient, p attack.Principal, token, requestID string) cursorPageResult {
+	budget := defaultListBudget()
+	return w.listBudget(ctx, c, p, token, requestID, &budget)
+}
+
+func (w cursorWire) listBudget(ctx context.Context, c *attack.HTTPClient, p attack.Principal,
+	token, requestID string, budget *listBudget) cursorPageResult {
+	if budget.remainingBytes() <= 0 {
+		return cursorPageResult{}
+	}
 	if w.rest {
 		u, err := url.Parse(w.endpoint)
 		if err != nil {
@@ -165,8 +174,11 @@ func (w cursorWire) list(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 			q.Set("pageToken", token)
 		}
 		u.RawQuery = q.Encode()
-		resp, err := c.GET(ctx, u.String(), restVersionHeaders(w.version, p.Headers))
+		resp, err := c.GETLimited(ctx, u.String(), restVersionHeaders(w.version, p.Headers), budget.remainingBytes())
 		if err != nil || resp == nil {
+			return cursorPageResult{}
+		}
+		if !budget.addBody(len(resp.Body)) {
 			return cursorPageResult{}
 		}
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
@@ -181,7 +193,7 @@ func (w cursorWire) list(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 		page, valid := parseCursorPage(resp.Body)
 		return cursorPageResult{page: page, valid: valid}
 	}
-	resp, err := c.POST(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
+	resp, err := c.POSTLimited(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
 		"jsonrpc": "2.0", "id": requestID, "method": "ListTasks",
 		"params": func() map[string]interface{} {
 			params := map[string]interface{}{"pageSize": 1, "historyLength": 10, "includeArtifacts": true}
@@ -190,8 +202,11 @@ func (w cursorWire) list(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 			}
 			return params
 		}(),
-	})
+	}, budget.remainingBytes())
 	if err != nil || resp == nil {
+		return cursorPageResult{}
+	}
+	if !budget.addBody(len(resp.Body)) {
 		return cursorPageResult{}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -219,13 +234,13 @@ func (w cursorWire) create(ctx context.Context, c *attack.HTTPClient, p attack.P
 		sendURL := strings.TrimSuffix(w.endpoint, "/tasks") + "/message:send"
 		headers := restVersionHeaders(w.version, p.Headers)
 		headers["Content-Type"] = "application/a2a+json"
-		resp, err := c.POST(ctx, sendURL, headers, restTaskSendRequest(requestID, marker, w.version))
+		resp, err := c.POSTLimited(ctx, sendURL, headers, restTaskSendRequest(requestID, marker, w.version), listMaxBytes)
 		if err != nil {
 			return ""
 		}
 		return restPushTaskID(resp)
 	}
-	resp, err := c.POST(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
+	resp, err := c.POSTLimited(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
 		"jsonrpc": "2.0", "id": requestID, "method": "SendMessage",
 		"params": map[string]interface{}{
 			"configuration": map[string]interface{}{"returnImmediately": true},
@@ -234,7 +249,7 @@ func (w cursorWire) create(ctx context.Context, c *attack.HTTPClient, p attack.P
 				"messageId": requestID,
 			},
 		},
-	})
+	}, listMaxBytes)
 	if err != nil || !taskSetupReplyAccepted(resp, requestID) {
 		return ""
 	}
@@ -259,7 +274,7 @@ func (w cursorWire) read(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 		q := u.Query()
 		q.Set("historyLength", "10")
 		u.RawQuery = q.Encode()
-		resp, err := c.GET(ctx, u.String(), restVersionHeaders(w.version, p.Headers))
+		resp, err := c.GETLimited(ctx, u.String(), restVersionHeaders(w.version, p.Headers), listMaxBytes)
 		if err != nil || resp == nil {
 			return cursorReadUnknown
 		}
@@ -274,10 +289,10 @@ func (w cursorWire) read(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 		}
 		return cursorReadUnknown
 	}
-	resp, err := c.POST(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
+	resp, err := c.POSTLimited(ctx, w.endpoint, a2aVersionHeaders(p.Headers, w.version), map[string]interface{}{
 		"jsonrpc": "2.0", "id": requestID, "method": "GetTask",
 		"params": map[string]interface{}{"id": taskID, "historyLength": 10},
-	})
+	}, listMaxBytes)
 	if err != nil || resp == nil {
 		return cursorReadUnknown
 	}
@@ -315,6 +330,12 @@ type cursorWalk struct {
 }
 
 func (w cursorWire) walk(ctx context.Context, c *attack.HTTPClient, p attack.Principal, taskID, marker, startToken, phase string) cursorWalk {
+	budget := defaultListBudget()
+	return w.walkBudget(ctx, c, p, taskID, marker, startToken, phase, &budget)
+}
+
+func (w cursorWire) walkBudget(ctx context.Context, c *attack.HTTPClient, p attack.Principal,
+	taskID, marker, startToken, phase string, budget *listBudget) cursorWalk {
 	next := startToken
 	seen := map[string]bool{}
 	if next != "" {
@@ -322,7 +343,7 @@ func (w cursorWire) walk(ctx context.Context, c *attack.HTTPClient, p attack.Pri
 	}
 	var result cursorWalk
 	for page := 1; page <= maxTaskListPages; page++ {
-		current := w.list(ctx, c, p, next, fmt.Sprintf("batesian-cursor-%s-%d", phase, page))
+		current := w.listBudget(ctx, c, p, next, fmt.Sprintf("batesian-cursor-%s-%d", phase, page), budget)
 		if current.absent || current.denied {
 			result.absent, result.denied = current.absent, current.denied
 			return result
