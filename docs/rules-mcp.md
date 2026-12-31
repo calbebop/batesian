@@ -421,10 +421,12 @@ and an anonymous caller must be denied direct reads. It repeats the owner's page
 and then sends its cursor with the reader's credentials. A **confirmed** finding
 requires the same resource metadata in the replay response. The rule checks
 both directions, up to four pages and four candidates per direction.
+List and direct-read responses are capped at 1 MiB per request.
 
 Rejected cursors are clean for the tested candidate. An incomplete list, changed
-metadata, missing read controls, or a changed reader baseline remains **not
-tested**. Resource URIs, metadata, cursor values, and content stay out of findings.
+metadata, oversized response, missing read controls, or a changed reader
+baseline remains **not tested**. Resource URIs, metadata, cursor values, and
+content stay out of findings.
 
 ---
 
@@ -556,8 +558,9 @@ reports three failures, all **confirmed**:
   knowledge of a task id. It is gated on the `tasks.list` capability and is
   checked independently of the by-id failures: the spec requires anything
   gettable to also be listable, but not the converse, so a server can scope
-  `tasks/get` and still leak the list. Batesian follows up to four list pages;
-  an unfinished page walk reports not tested for unobserved tasks.
+  `tasks/get` and still leak the list. Batesian follows up to four list pages,
+  capped at 4 MiB and 512 tasks per listing. An unfinished or capped walk
+  reports not tested for unobserved tasks.
 
 For by-ID findings, the owner must read the created task, the other principal
 must receive a refusal for a never-issued ID, and `tasks/get` must return the

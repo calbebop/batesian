@@ -126,8 +126,8 @@ func listCursorResources(ctx context.Context, client *attack.HTTPClient, session
 	}
 	headers, body := session.request(id, "resources/list", params)
 	identity := cursorRequestHeaders(headers, principal)
-	resp, err := client.POST(ctx, session.Endpoint, identity, body)
-	if err != nil || resp == nil || len(resp.Body) > maxResourceCursorBodyBytes {
+	resp, err := client.POSTLimited(ctx, session.Endpoint, identity, body, maxResourceCursorBodyBytes)
+	if err != nil || resp == nil {
 		return cursorResourcePage{}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -223,8 +223,8 @@ func cursorReadResource(ctx context.Context, client *attack.HTTPClient, session 
 	principal taskPrincipal, id int, uri string) cursorResourceRead {
 	headers, body := session.request(id, "resources/read", map[string]interface{}{"uri": uri})
 	identity := cursorRequestHeaders(headers, principal)
-	resp, err := client.POST(ctx, session.Endpoint, identity, body)
-	if err != nil || resp == nil || len(resp.Body) > maxResourceCursorBodyBytes {
+	resp, err := client.POSTLimited(ctx, session.Endpoint, identity, body, maxResourceCursorBodyBytes)
+	if err != nil || resp == nil {
 		return cursorResourceUnknown
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
