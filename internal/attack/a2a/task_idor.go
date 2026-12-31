@@ -496,7 +496,12 @@ func (e *TaskIDORExecutor) probeTaskList(ctx context.Context, unauthClient, card
 		ctx := withHTTPJSONInterface(ctx, le.iface)
 		next := ""
 		seen := map[string]bool{}
+		budget := defaultTaskListBudget()
 		for page := 0; page < maxTaskListPages; page++ {
+			if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+				probe.unverified = true
+				break
+			}
 			pageURL := le.url
 			if next != "" {
 				u, err := url.Parse(le.url)
@@ -509,8 +514,12 @@ func (e *TaskIDORExecutor) probeTaskList(ctx context.Context, unauthClient, card
 				u.RawQuery = query.Encode()
 				pageURL = u.String()
 			}
-			listResp, err := unauthClient.GET(ctx, pageURL, le.headers)
+			listResp, err := unauthClient.GETLimited(ctx, pageURL, le.headers, budget.remainingBytes())
 			if err != nil || listResp == nil {
+				probe.unverified = true
+				break
+			}
+			if !budget.addBody(len(listResp.Body)) {
 				probe.unverified = true
 				break
 			}
@@ -533,6 +542,10 @@ func (e *TaskIDORExecutor) probeTaskList(ctx context.Context, unauthClient, card
 			}
 			ids, token, valid := parseRESTTaskListPage(listResp.Body)
 			if !valid {
+				probe.unverified = true
+				break
+			}
+			if !budget.addItems(len(ids)) {
 				probe.unverified = true
 				break
 			}

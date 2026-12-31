@@ -266,6 +266,12 @@ type taskListing struct {
 // listJSONRPCTasks walks bounded pages until the task is found or the list ends.
 func listJSONRPCTasks(ctx context.Context, c *attack.HTTPClient, endpoint string,
 	extraHeaders map[string]string, randID, wantedID, phase string, legacyFallback bool) taskListing {
+	budget := defaultTaskListBudget()
+	return listJSONRPCTasksBudget(ctx, c, endpoint, extraHeaders, randID, wantedID, phase, legacyFallback, &budget)
+}
+
+func listJSONRPCTasksBudget(ctx context.Context, c *attack.HTTPClient, endpoint string,
+	extraHeaders map[string]string, randID, wantedID, phase string, legacyFallback bool, budget *taskListBudget) taskListing {
 	type attempt struct {
 		method  string
 		headers map[string]string
@@ -284,21 +290,22 @@ func listJSONRPCTasks(ctx context.Context, c *attack.HTTPClient, endpoint string
 		seen := map[string]bool{}
 		var ids []string
 		for page := 0; page < maxTaskListPages; page++ {
+			if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+				return taskListing{outcome: listIncomplete}
+			}
 			params := map[string]interface{}{"pageSize": 100, "historyLength": 0}
 			if next != "" {
 				params["pageToken"] = next
 			}
 			requestID := fmt.Sprintf("batesian-enum-%s-%s-%s-%d", randID, phase, at.method, page)
-			resp, err := c.POST(ctx, endpoint, at.headers, map[string]interface{}{
+			resp, err := c.POSTLimited(ctx, endpoint, at.headers, map[string]interface{}{
 				"jsonrpc": "2.0", "id": requestID, "method": at.method, "params": params,
-			})
+			}, budget.remainingBytes())
 			if err != nil || resp == nil {
-				if page > 0 {
-					return taskListing{outcome: listIncomplete}
-				}
-				absentEverywhere = false
-				partial = true
-				break
+				return taskListing{outcome: listIncomplete}
+			}
+			if !budget.addBody(len(resp.Body)) {
+				return taskListing{outcome: listIncomplete}
 			}
 			if page == 0 && (resp.StatusCode == 404 || resp.StatusCode == 405) && !json.Valid(resp.Body) {
 				break
@@ -320,6 +327,9 @@ func listJSONRPCTasks(ctx context.Context, c *attack.HTTPClient, endpoint string
 			}
 			pageIDs, token, ok := parseTaskListPage(result)
 			if !ok {
+				return taskListing{outcome: listIncomplete}
+			}
+			if !budget.addItems(len(pageIDs)) {
 				return taskListing{outcome: listIncomplete}
 			}
 			ids = append(ids, pageIDs...)
@@ -347,6 +357,12 @@ func listJSONRPCTasks(ctx context.Context, c *attack.HTTPClient, endpoint string
 
 func (e *TaskEnumerationExecutor) listRESTTasks(ctx context.Context, c *attack.HTTPClient, endpoint string,
 	headers map[string]string, wantedID string) ([]string, listOutcome) {
+	budget := defaultTaskListBudget()
+	return e.listRESTTasksBudget(ctx, c, endpoint, headers, wantedID, &budget)
+}
+
+func (e *TaskEnumerationExecutor) listRESTTasksBudget(ctx context.Context, c *attack.HTTPClient, endpoint string,
+	headers map[string]string, wantedID string, budget *taskListBudget) ([]string, listOutcome) {
 	base, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, listIncomplete
@@ -355,6 +371,9 @@ func (e *TaskEnumerationExecutor) listRESTTasks(ctx context.Context, c *attack.H
 	seen := map[string]bool{}
 	var ids []string
 	for page := 0; page < maxTaskListPages; page++ {
+		if budget.remainingBytes() <= 0 || budget.usedItems >= budget.maxItems {
+			return nil, listIncomplete
+		}
 		u := *base
 		query := u.Query()
 		query.Set("pageSize", "100")
@@ -363,8 +382,11 @@ func (e *TaskEnumerationExecutor) listRESTTasks(ctx context.Context, c *attack.H
 			query.Set("pageToken", next)
 		}
 		u.RawQuery = query.Encode()
-		resp, err := c.GET(ctx, u.String(), headers)
+		resp, err := c.GETLimited(ctx, u.String(), headers, budget.remainingBytes())
 		if err != nil || resp == nil {
+			return nil, listIncomplete
+		}
+		if !budget.addBody(len(resp.Body)) {
 			return nil, listIncomplete
 		}
 		if !resp.IsSuccess() {
@@ -378,6 +400,9 @@ func (e *TaskEnumerationExecutor) listRESTTasks(ctx context.Context, c *attack.H
 		}
 		pageIDs, token, valid := parseRESTTaskListPage(resp.Body)
 		if !valid {
+			return nil, listIncomplete
+		}
+		if !budget.addItems(len(pageIDs)) {
 			return nil, listIncomplete
 		}
 		ids = append(ids, pageIDs...)

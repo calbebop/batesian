@@ -367,6 +367,14 @@ func (c *HTTPClient) GET(ctx context.Context, urlTpl string, headers map[string]
 	return c.do(ctx, http.MethodGet, url, nil, expandedHeaders)
 }
 
+// GETLimited caps the response body for one request.
+func (c *HTTPClient) GETLimited(ctx context.Context, urlTpl string, headers map[string]string,
+	limit int64) (*Response, error) {
+	bounded := *c
+	bounded.bodyLimit = limit
+	return bounded.GET(ctx, urlTpl, headers)
+}
+
 // GETOAuth sends a GET only when the target-advertised OAuth URL stays within
 // the operator-authorized origins.
 func (c *HTTPClient) GETOAuth(ctx context.Context, urlTpl string, headers map[string]string) (*Response, error) {

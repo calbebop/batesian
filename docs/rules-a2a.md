@@ -260,7 +260,8 @@ If anonymous creation succeeds, the server is openly accessible and this rule
 stays silent. The rule also probes JSON-RPC `ListTasks` and REST `GET /v1/tasks`
 and `/tasks` for unauthenticated task disclosure. A list finding requires the
 owner's task ID in a correlated response. Both bindings follow `nextPageToken`
-for up to ten pages; incomplete scans are inconclusive. When JSON-RPC already
+for up to ten pages, with a 4 MiB response budget and 1,000 task IDs per
+listing. Incomplete scans are inconclusive. When JSON-RPC already
 shows the owner's task, the REST list probe is skipped to avoid duplicate
 findings.
 Findings record the matching method and content location, plus the page number
@@ -924,8 +925,9 @@ task is reported as not tested; a finding from the other direction is retained.
 
 Identifiers are compared, never key names, and history is deliberately not requested
 (`historyLength` 0). The rule follows
-`nextPageToken` for up to ten pages per caller. A repeated token, failed page, or
-page limit makes the result not tested rather than clean.
+`nextPageToken` for up to ten pages per caller, with a 4 MiB response budget
+and 1,000 task IDs per listing. A repeated token, failed page, or exceeded
+limit makes the result not tested rather than clean.
 
 The rule probes v1.0 JSON-RPC `ListTasks` and the HTTP+JSON task list at each
 advertised REST base: `/tasks` for v1.0 and `/v1/tasks` for v0.3. It creates a
