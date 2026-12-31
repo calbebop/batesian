@@ -463,18 +463,26 @@ const taskListMaxPages = 4
 
 // listTasks follows a bounded number of pages and preserves observed task IDs.
 func (e *TaskIDORExecutor) listTasks(ctx context.Context, client *attack.HTTPClient, s mcpSession, p taskPrincipal) ([]string, probeVerdict) {
+	budget := defaultListInventoryBudget()
+	return e.listTasksBudget(ctx, client, s, p, &budget)
+}
+
+func (e *TaskIDORExecutor) listTasksBudget(ctx context.Context, client *attack.HTTPClient, s mcpSession,
+	p taskPrincipal, budget *listInventoryBudget) ([]string, probeVerdict) {
 	var ids []string
 	cursor := ""
 	seen := map[string]bool{}
+	attach := func(h map[string]string) { attachPrincipal(h, p) }
 	for page := range taskListMaxPages {
 		params := map[string]interface{}{}
 		if page > 0 {
 			params["cursor"] = cursor
 		}
 		requestID := 6 + page
-		resp, err := client.POST(ctx, s.Endpoint, e.headers(s, p), map[string]interface{}{
-			"jsonrpc": "2.0", "id": requestID, "method": "tasks/list", "params": params,
-		})
+		resp, err := boundedListPost(ctx, client, s, requestID, "tasks/list", params, attach, budget)
+		if resp == nil || err != nil || !budget.addBody(len(resp.Body)) {
+			return ids, probeInconclusive
+		}
 		verdict, body := classifyTaskRead(resp, err, requestID, false)
 		if verdict != probeAnswered {
 			if page > 0 && verdict == probeRejected {
@@ -490,7 +498,8 @@ func (e *TaskIDORExecutor) listTasks(ctx context.Context, client *attack.HTTPCli
 		if !ok {
 			return ids, probeInconclusive
 		}
-		for _, item := range tasks {
+		taken := budget.takeItems(len(tasks))
+		for _, item := range tasks[:taken] {
 			task, ok := item.(map[string]interface{})
 			if !ok {
 				return ids, probeInconclusive
@@ -500,6 +509,9 @@ func (e *TaskIDORExecutor) listTasks(ctx context.Context, client *attack.HTTPCli
 				return ids, probeInconclusive
 			}
 			ids = append(ids, id)
+		}
+		if taken < len(tasks) {
+			return ids, probeInconclusive
 		}
 		next, present := result["nextCursor"]
 		if !present || next == nil {
