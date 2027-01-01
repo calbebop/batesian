@@ -475,9 +475,10 @@ func discoveryTaskResult(result json.RawMessage) bool {
 // (candidate paths, session ids, protocol negotiation, era detection). All that
 // is wanted here is a yes or no about one URL that has already been located.
 func answersMCPInitialize(ctx context.Context, client *attack.HTTPClient, endpoint string) bool {
+	id := "batesian-a2a-mcp-init-" + attack.NewVars(endpoint, "").RandID
 	resp, err := client.POST(ctx, endpoint, nil, map[string]interface{}{
 		"jsonrpc": "2.0",
-		"id":      "batesian-a2a-discovery-mcp",
+		"id":      id,
 		"method":  "initialize",
 		"params": map[string]interface{}{
 			"protocolVersion": mcpProbeVersion,
@@ -485,10 +486,36 @@ func answersMCPInitialize(ctx context.Context, client *attack.HTTPClient, endpoi
 			"clientInfo":      map[string]interface{}{"name": "batesian", "version": attack.Version},
 		},
 	})
-	if err != nil || !resp.IsAccepted() {
+	if err != nil || !resp.IsSuccess() {
 		return false
 	}
-	return resp.ContainsAny(`"protocolVersion"`)
+	return legacyMCPInitializeResult(resp.Body, id)
+}
+
+func legacyMCPInitializeResult(body []byte, expectedID string) bool {
+	var reply struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  *struct {
+			ProtocolVersion string                     `json:"protocolVersion"`
+			Capabilities    map[string]json.RawMessage `json:"capabilities"`
+			ServerInfo      *struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(body, &reply) != nil || reply.JSONRPC != "2.0" || reply.Result == nil || len(reply.Error) != 0 {
+		return false
+	}
+	var id string
+	if json.Unmarshal(reply.ID, &id) != nil || id != expectedID {
+		return false
+	}
+	result := reply.Result
+	return result.ProtocolVersion != "" && result.Capabilities != nil &&
+		result.ServerInfo != nil && result.ServerInfo.Name != "" && result.ServerInfo.Version != ""
 }
 
 // mcpProbeVersion mirrors the MCP package's current handshake revision. A
