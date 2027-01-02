@@ -239,6 +239,18 @@ var vvTable = []vvAdvisory{
 		note: "Exposure requires an ext:: remote command containing a credential; this scan does not read remotes.",
 	},
 	{
+		key: "mcp-git", affected: ">=2026.10.10 <=2026.12.18", severity: "medium",
+		title: "reference git server lazy-fetch error credential disclosure",
+		refs:  "GHSA-wmqp-mjqx-wrvr", fixed: "2026.12.25", pkg: "mcp-server-git",
+		note: "Exposure requires a partial clone whose remote URL contains a credential; this scan does not read remotes.",
+	},
+	{
+		key: "mcp-git", affected: ">=2026.10.10 <=2026.12.25", severity: "low",
+		title: "reference git server remote-helper credential disclosure",
+		refs:  "GHSA-767g-jfjh-q6cm", fixed: "2027.1.1", pkg: "mcp-server-git",
+		note: "Exposure requires a partial clone whose remote-helper address contains a credential; this scan does not read remotes.",
+	},
+	{
 		key: "serena", affected: "<1.5.2", severity: "high",
 		title: "Serena dashboard memory poisoning to RCE via DNS rebinding",
 		refs:  "CVE-2026-49471",
@@ -433,6 +445,12 @@ var vvTable = []vvAdvisory{
 		title: "reference fetch server uncapped compressed response",
 		refs:  "GHSA-hv7x-73r7-c6pf", fixed: "2026.12.11", pkg: "mcp-server-fetch",
 		note: "This requires a streaming compressed response that produces little decoded output.",
+	},
+	{
+		key: "mcp-fetch", affected: ">=2026.10.10 <=2026.12.25", severity: "low",
+		title: "reference fetch server robots Windows path spelling bypass",
+		refs:  "GHSA-787h-3pcj-2q7j", fixed: "2027.1.1", pkg: "mcp-server-fetch",
+		note: "This requires a Windows-backed origin that normalizes trailing dots, trailing spaces, or ::$DATA.",
 	},
 }
 
