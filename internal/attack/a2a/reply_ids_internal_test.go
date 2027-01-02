@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
 )
@@ -74,12 +76,15 @@ func TestDelegationRejectsReplayedTaskCreation(t *testing.T) {
 }
 
 func TestDelegationRejectsReplayedContinuation(t *testing.T) {
-	server, ids := replayFirstReply(t, map[string]interface{}{"id": "task-1"})
+	t.Parallel()
+	server, ids := replayFirstReply(t, map[string]interface{}{
+		"id": "task-1", "status": map[string]string{"state": "working"},
+	})
 	defer server.Close()
 	outcome := NewDelegationIntegrityExecutor(attack.RuleContext{}).continueTask(
-		context.Background(), replayClient(server.URL), server.URL, nil, "task-1", "ctx-1", "marker")
-	if outcome != continuationUnobserved {
-		t.Fatalf("replayed continuation outcome = %v, want unobserved", outcome)
+		context.Background(), replayClient(server.URL), server.URL, nil, "task-1", "ctx-1", "marker", false)
+	if len(outcome) != 2 || outcome[0] != continuationUnsupported || outcome[1] != continuationUnobserved {
+		t.Fatalf("replayed continuation outcomes = %v, want [unsupported unobserved]", outcome)
 	}
 	assertDistinctReplayIDs(t, *ids)
 }
@@ -128,4 +133,48 @@ func TestPushBindingSetIDsSeparateConfigs(t *testing.T) {
 		}
 	}
 	assertDistinctReplayIDs(t, ids)
+}
+
+// NewDelegationTestExecutor keeps polling short without shared mutable state.
+func NewDelegationTestExecutor(rc attack.RuleContext) *DelegationIntegrityExecutor {
+	e := NewDelegationIntegrityExecutor(rc)
+	e.pollDelays = []time.Duration{0, time.Millisecond, time.Millisecond}
+	return e
+}
+
+func TestDelegationPollingAccumulatesMarkers(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		suffix := "-v1"
+		if reads.Add(1) > 1 {
+			suffix = "-v03"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"jsonrpc": "2.0", "id": req.ID,
+			"result": map[string]interface{}{
+				"id": "owner-task", "status": map[string]string{"state": "working"},
+				"history": []interface{}{map[string]interface{}{
+					"role": "user", "parts": []interface{}{map[string]string{
+						"text": "batesian delegation continuation marker" + suffix,
+					}},
+				}},
+			},
+		})
+	}))
+	defer server.Close()
+	readable, found, err := NewDelegationTestExecutor(attack.RuleContext{}).waitForOwnerMarker(
+		context.Background(), replayClient(server.URL), server.URL, nil, "owner-task", "marker", "rand",
+		func(found uint8) bool { return found == 3 })
+	if err != nil || !readable || found != 3 || reads.Load() != 2 {
+		t.Fatalf("markers were not collected across snapshots: readable=%v found=%b reads=%d err=%v", readable, found, reads.Load(), err)
+	}
 }
