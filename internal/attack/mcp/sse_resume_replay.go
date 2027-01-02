@@ -200,6 +200,12 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		receiver := 1 - source
 		controlComplete := errors.Is(second[receiver].err, errSSEWindowComplete) &&
 			completeSSEControl(ctx, second[receiver].events, second[receiver].status, second[receiver].err)
+		result := replayed[source]
+		if result.matched && result.private && result.reason == "" && controlComplete &&
+			usableSSEStream(ctx, second[source].status, second[source].err) {
+			confirmed = append(confirmed, label)
+			continue
+		}
 		// Only the original matched data can explain away the first observation.
 		shared := make(map[string]bool)
 		for _, event := range second[receiver].events {
@@ -211,12 +217,6 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		}
 		if originalShared {
 			broadcast = true
-			continue
-		}
-		result := replayed[source]
-		if result.matched && result.private && result.reason == "" && controlComplete &&
-			usableSSEStream(ctx, second[source].status, second[source].err) {
-			confirmed = append(confirmed, label)
 			continue
 		}
 		for _, event := range second[source].events {

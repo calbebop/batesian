@@ -28,8 +28,9 @@ info:
          returned by the resume must be absent from the receiving stream. A mix
          of shared and absent markers stays medium with ErrInconclusive.
 
-    Discard a direction only when the receiver's ordinary stream contains all
-    the original matched data. Different, later broadcasts keep the first-phase
+    A confirmed second phase still counts when the original matched data is shared.
+    Otherwise, discard a direction when the receiver's ordinary stream contains
+    all the original matched data. Different, later broadcasts keep the first-phase
     indicator with ErrInconclusive. Evidence says that later events were also
     sent to the other session. Return ErrInconclusive if no direction settles
     the check.

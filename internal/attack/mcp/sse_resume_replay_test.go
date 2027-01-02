@@ -382,7 +382,7 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 		f.mode == "broadcast-mixed" || f.mode == "broadcast-deadline" ||
 		strings.HasPrefix(f.mode, "private-then-public") || strings.HasPrefix(f.mode, "broadcast-original-")
 	differentIDs := f.mode == "broadcast-different-ids" || f.mode == "broadcast-original-different-ids"
-	if count > 1 && strings.HasPrefix(f.mode, "broadcast-original-") {
+	if f.mode == "shared-history-private-live" || count > 1 && strings.HasPrefix(f.mode, "broadcast-original-") {
 		// Send the original data too, so it can explain the first replay match.
 		f.mu.Lock()
 		snapshot := append([]sseLogEntry(nil), f.log...)
@@ -410,7 +410,7 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 		<-r.Context().Done()
 		return
 	}
-	if count == 1 && f.mode != "steady-events" {
+	if count == 1 && f.mode != "steady-events" && f.mode != "shared-history-private-live" {
 		if f.open || f.mode == "single-worker" {
 			<-r.Context().Done()
 		}
@@ -614,6 +614,7 @@ func TestResume_TwoPhase(t *testing.T) {
 	cases := []resumeCase{
 		{mode: "open-vulnerable", high: "AB"},
 		{mode: "open-steady-events", high: "AB"},
+		{mode: "open-shared-history-private-live", high: "AB"},
 		{mode: "open-secure"},
 		{mode: "open-resume-expired", timeout: 1},
 		{mode: "open-vulnerable", timeout: 1, medium: "AB", incomplete: true},

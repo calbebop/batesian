@@ -1029,9 +1029,10 @@ marker returned by the resume must be absent from that receiving stream. A mix
 of shared and absent markers stays medium with ErrInconclusive. A receiver that
 closes early cannot establish absence, even if it sent other events.
 
-Only the original matched data on the receiver's ordinary stream can explain
-away the first-phase observation. All of that data must appear there to discard
-the direction. If nothing else settles the check, the result is ErrInconclusive.
+A confirmed second phase still counts when the original matched data is shared.
+Otherwise, discard a direction when the receiver's ordinary stream contains
+all the original matched data. If nothing else settles the check, the result is
+ErrInconclusive.
 Different, later broadcasts keep the medium indicator with ErrInconclusive.
 The evidence says that later events were also sent to the other session.
 Private matches can still confirm another direction.
