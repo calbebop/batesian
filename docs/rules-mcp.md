@@ -221,7 +221,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-filesystem-symlink-001` | [Filesystem Symlink Metadata Exposure](#mcp-filesystem-symlink-001) | Low | indicator | CWE-200 |
 | `mcp-fetch-robots-001` | [Fetch Robots Path Canonicalization](#mcp-fetch-robots-001) | Low | indicator | CWE-41 |
 | `mcp-fetch-robots-redirect-001` | [Fetch Robots Redirect Enforcement](#mcp-fetch-robots-redirect-001) | Low | indicator | CWE-693 |
-| `mcp-scope-confusion-001` | [Tool Scope Confusion](#mcp-scope-confusion-001) | High | confirmed / indicator | CWE-285 |
+| `mcp-scope-confusion-001` | [Tool Scope Confusion](#mcp-scope-confusion-001) | High / Medium | confirmed / indicator | CWE-285 |
 | `mcp-shadow-surface-001` | [Shadow MCP Surface on an Adjacent Port](#mcp-shadow-surface-001) | High / Medium / Low | indicator | CWE-488 |
 | `mcp-tool-poisoning-001` | [Tool Manifest Integrity (Poisoning)](#mcp-tool-poisoning-001) | Medium | indicator | CWE-74 |
 | `mcp-vulnerable-version-001` | [Known-Vulnerable Component Identity](#mcp-vulnerable-version-001) | High | indicator | CWE-1104 |
@@ -1608,7 +1608,7 @@ raw responses from findings. It does not establish the installed package.
 
 ### mcp-scope-confusion-001
 
-**Tool Scope Confusion** | Severity: High | CWE-285
+**Tool Scope Confusion** | Severity: High / Medium | CWE-285
 
 Tests whether `tools/call` enforces the scopes of the credential presented, or
 merely that a valid credential exists. It compares the same tool call under a
@@ -1617,7 +1617,7 @@ It probes both legacy MCP sessions and the stateless 2026-07-28 wire, using
 the full principal for protected `server/discover` requests.
 
 The rule discovers likely mutating tools but invokes none by default. Approve
-each candidate by exact, case-sensitive name with `--mcp-scope-tool` or
+each tool to be tested by exact, case-sensitive name with `--mcp-scope-tool` or
 `mcp_scope_tools`. This also asserts that the limited principal lacks the scope
 required for that tool; the scanner cannot verify granted scopes independently.
 Approval permits real calls under all three identities;
@@ -1625,11 +1625,23 @@ generated probe arguments may be accepted and cause side effects.
 Server-supplied `readOnlyHint` does not exclude a tool whose name suggests a write.
 
 Two distinct, differently scoped principals are required. Missing approval or
-credentials reports **not tested**, not clean. A confirmed high finding requires
-successful tool results for both authenticated identities while the anonymous
-call is refused. Canary-specific error responses produce an indicator: they
-may reflect validation before execution. Generic errors leave the test
-inconclusive. Each approved candidate has its own control.
+credentials reports **not tested**, not clean. Each approved tool has its own
+anonymous control. A **confirmed high** finding requires matching successful
+completion statements naming the probe value, with all controls for that tool
+finished and the anonymous call refused.
+Only whole affirmative sentences qualify, e.g. `Deleted item <probe>` or `Item <probe> has been deleted`.
+Other successful tool responses are **medium indicators**, including no-op text,
+structured or JSON output, refusals the rule does not recognize, and differing outputs.
+Structured content that is null or only repeats the text is ignored. A successful
+reply worded as a permission refusal, such as "Permission denied", leaves the check
+inconclusive. The indicators alone do not. Canary-specific errors are also **medium
+indicators**: validation may precede execution. Generic errors leave the check inconclusive.
+
+At most six privileged-looking tools are tested. Extra privileged-looking tools or a listing
+failure after six make the check **inconclusive**, while keeping findings.
+Exactly six with a complete listing is complete. Earlier listing failures
+stop the check before tool calls. Tools beyond the cap need no approval and
+receive no calls. A completed check with no findings is clean.
 
 ---
 
