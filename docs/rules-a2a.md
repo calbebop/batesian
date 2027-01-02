@@ -560,28 +560,43 @@ after any task-id producer (e.g. `a2a-multitenant-isolation-001`) and it reuses
 that upstream task-id; run standalone it falls back to creating its own delegator
 task. Needs two principals with valid, distinct credentials.
 
-It tests whether a delegated / multi-hop task is re-bound to its owning principal
-on each hop. It obtains A's task, sends an unauthenticated control message, then
-sends a unique follow-up as principal B. A **confirmed** finding requires that
-B's user-role message text appear in A's task history when read back as A.
-The anonymous send must be denied on the same wire, and the final control read
-must finish. Each wire uses its own probe text. A failed alternate control keeps
-the check incomplete without lowering confidence in a completed control.
-The send response alone does not prove a write. A response that
-only names A's task or shares its `contextId` is insufficient: it may be a
-no-op or a new task. If A's history cannot verify an accepted send, the result
-is inconclusive. If the unauthenticated message is stored, the rule leaves the
-case to the unauthenticated task-access checks. This also settles an earlier
-unanswered control. Any unrelated task-creation failure remains incomplete.
-An acknowledged anonymous send may still be queued. If its write is not observed,
-the finding is a medium indicator and the check is incomplete. The same applies
-when the matching control gets no verdict or the final history check cannot finish.
-The verified B write is retained. Verify that anonymous callers are rejected.
+The rule applies the card's tenant routing in both standalone and chained runs.
+It obtains A's task, sends an anonymous control, then sends a unique follow-up
+as B. Each wire uses its own probe text. Polling collects B's user-role messages
+from A's history. It continues until a stored wire has a completed control, all
+sent wires are found, or the polling budget expires. If a stored wire's anonymous
+control was skipped, the rule sends it and reads the history again.
+
+A **confirmed** finding requires a stored B message, a completed anonymous control
+on that wire, and a completed final history check. An anonymous denial completes
+the control. A valid Task reply naming a different task also completes it, subject
+to the history recheck. The rule still checks A's history for a late anonymous
+write. Any stored anonymous message suppresses the delegation finding and settles
+the anonymous control. Unrelated task-creation failures remain incomplete.
+
+An anonymous send acknowledged on **any** wire may still be queued. If it remains
+unresolved, a verified B write is a **medium risk indicator** with
+ErrInconclusive. The same applies if the matching control has no verdict, or
+the final history read fails or is cancelled. An earlier readable snapshot does
+not complete a failed final check. A failed alternate control keeps the check
+incomplete without lowering confidence in a completed matching control.
+
+A send response alone does not prove a write. A response naming A's task or
+sharing its context can be a no-op or a new task. If no suspicious write was seen
+and a check could not run or be judged, the rule returns ErrInconclusive with
+no finding. A readable history with an explicit B denial is clean when the
+anonymous control completed. An unresolved anonymous acknowledgement alone does
+not make that denial incomplete. Other control failures still do.
+
+HTTP 401 or an authentication failure from B is inconclusive, not a clean denial.
+HTTP 403 and JSON-RPC -32001 remain denials. Validation errors (-32602) and
+unsupported operations (-32004) are not access denials, even if their messages
+sound like one.
+
 The finding proves stored cross-principal input, not downstream execution or
 absence of a valid delegation grant. Review B's delegation grants.
 Its provenance records whether A's task came from an upstream rule.
-Findings retain the verified owner, caller, and task origin without copying
-task or context IDs or the probe message.
+Findings omit raw server content, task and context IDs, credentials, and probe text.
 
 ---
 

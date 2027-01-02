@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -12,7 +13,8 @@ import (
 
 // DelegationIntegrityExecutor checks for cross-principal task input.
 type DelegationIntegrityExecutor struct {
-	rule attack.RuleContext
+	rule       attack.RuleContext
+	pollDelays []time.Duration
 }
 
 type continuationOutcome uint8
@@ -22,6 +24,8 @@ const (
 	continuationUnsupported
 	continuationDenied
 	continuationAccepted
+	continuationOtherTask
+	continuationAuthenticationFailed
 )
 
 // Outcomes and marker bits use wire order: v1.0, then v0.3.
@@ -33,7 +37,7 @@ func (outcomes continuationOutcomes) combined() continuationOutcome {
 		if outcome == continuationAccepted {
 			return outcome
 		}
-		if outcome == continuationUnobserved || outcome == continuationDenied && result == continuationUnsupported {
+		if outcome == continuationUnobserved || outcome == continuationAuthenticationFailed || outcome.completed() && result == continuationUnsupported {
 			result = outcome
 		}
 	}
@@ -42,7 +46,7 @@ func (outcomes continuationOutcomes) combined() continuationOutcome {
 
 func (outcomes continuationOutcomes) controlError() error {
 	switch outcomes.combined() {
-	case continuationDenied:
+	case continuationDenied, continuationOtherTask:
 		return nil
 	case continuationAccepted:
 		return fmt.Errorf("%w: anonymous continuation was acknowledged but its persistence is unresolved", attack.ErrInconclusive)
@@ -51,6 +55,10 @@ func (outcomes continuationOutcomes) controlError() error {
 	default:
 		return fmt.Errorf("%w: anonymous continuation returned no verdict", attack.ErrInconclusive)
 	}
+}
+
+func (outcome continuationOutcome) completed() bool {
+	return outcome == continuationDenied || outcome == continuationOtherTask
 }
 
 func init() {
@@ -70,11 +78,11 @@ func (e *DelegationIntegrityExecutor) Requires() []attack.ArtifactKind {
 }
 
 func (e *DelegationIntegrityExecutor) Execute(ctx context.Context, target string, opts attack.Options) ([]attack.Finding, error) {
-	ctx = withTenantRouting(ctx)
 	return e.ExecuteChained(ctx, target, opts, attack.NewBlackboard())
 }
 
 func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target string, opts attack.Options, bb *attack.Blackboard) (findings []attack.Finding, err error) {
+	ctx = withTenantRouting(ctx)
 	// Cross-principal checks require two identities.
 	a, b, err := twoPrincipals(opts)
 	if err != nil {
@@ -109,26 +117,49 @@ func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target
 
 	// Exclude endpoints that persist unauthenticated continuations.
 	anonymousMarker := "anon-" + vars.RandID
-	anonymousOutcome := e.continueTask(ctx, unauthClient, endpoint, nil, taskID, contextID, anonymousMarker)
-	_, found, err := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, anonymousMarker, vars.RandID+"-anon")
+	anonymousOutcome := e.continueTask(ctx, unauthClient, endpoint, nil, taskID, contextID, anonymousMarker, true)
+	_, found, err := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, anonymousMarker, vars.RandID+"-anon", nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(attack.ErrInconclusive, err)
 	}
 	if found != 0 {
 		return nil, nil
 	}
 
 	marker := "cross-" + vars.RandID
-	bOutcome := e.continueTask(ctx, clientB, endpoint, b.Headers, taskID, contextID, marker)
-	readable, found, err := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, marker, vars.RandID+"-cross")
-	if err != nil {
-		return nil, errors.Join(err, anonymousOutcome.controlError())
+	bOutcome := e.continueTask(ctx, clientB, endpoint, b.Headers, taskID, contextID, marker, false)
+	readable, found, err := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, marker, vars.RandID+"-cross", func(found uint8) bool {
+		for i, outcome := range anonymousOutcome {
+			if found&(1<<i) != 0 && outcome.completed() {
+				return true
+			}
+		}
+		return found == uint8(1<<len(bOutcome))-1
+	})
+	if err != nil && found == 0 {
+		return nil, errors.Join(attack.ErrInconclusive, err, anonymousOutcome.controlError())
 	}
+	crossReadIncomplete := err != nil || !readable
 	if found == 0 {
 		if bOutcome.combined() != continuationDenied || !readable {
 			return nil, errors.Join(anonymousOutcome.controlError(), fmt.Errorf("%w: cross-principal continuation was not found in the owner's task history", attack.ErrInconclusive))
 		}
+		if anonymousOutcome.combined() == continuationAccepted {
+			// An unresolved anonymous send does not qualify an explicit B denial.
+			for _, outcome := range anonymousOutcome {
+				if outcome == continuationUnobserved {
+					return nil, continuationOutcomes{outcome}.controlError()
+				}
+			}
+			return nil, nil
+		}
 		return nil, anonymousOutcome.controlError()
+	}
+	// Run a skipped control when its wire stored B's message.
+	for i := len(anonymousOutcome); i < len(bOutcome); i++ {
+		if found&(1<<i) != 0 {
+			anonymousOutcome = append(anonymousOutcome, e.continueTaskOnWire(ctx, unauthClient, endpoint, nil, taskID, contextID, anonymousMarker, i, true))
+		}
 	}
 	// Only the anonymous outcome on a wire with a verified B marker can confirm
 	// the boundary. A response alone cannot identify which send stored a message.
@@ -143,11 +174,15 @@ func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target
 		if i < len(anonymousOutcome) {
 			control = anonymousOutcome[i]
 		}
-		if control == continuationDenied {
+		if control.completed() {
 			break
 		}
 	}
-	readable, found, recheckErr := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, anonymousMarker, vars.RandID+"-anon-recheck")
+	// An acknowledged send on either wire may still reach the owner's task.
+	if anonymousOutcome.combined() == continuationAccepted {
+		control = continuationAccepted
+	}
+	readable, found, recheckErr := e.waitForOwnerMarker(ctx, clientA, endpoint, a.Headers, taskID, anonymousMarker, vars.RandID+"-anon-recheck", nil)
 	if found != 0 {
 		return nil, nil
 	}
@@ -159,8 +194,10 @@ func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target
 	}
 	anonymousEvidence := "denied; no stored message observed"
 	switch control {
+	case continuationOtherTask:
+		anonymousEvidence = "sent to another task; no stored message observed"
 	case continuationAccepted:
-		anonymousEvidence = "accepted; no stored message observed"
+		anonymousEvidence = "accepted; no stored message observed; acknowledged send remains unresolved"
 	case continuationUnobserved:
 		anonymousEvidence = "unobserved; no stored message observed"
 	case continuationUnsupported:
@@ -169,9 +206,12 @@ func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target
 	if !readable || recheckErr != nil {
 		anonymousEvidence += "; final history check incomplete"
 	}
+	if crossReadIncomplete {
+		anonymousEvidence += "; cross-principal history check incomplete"
+	}
 	finding := e.finding(endpoint, a, b, anonymousEvidence, consumed)
 	finding.Evidence += "\nverified continuation wire: " + []string{"SendMessage", "message/send"}[wire]
-	if control != continuationDenied || !readable || recheckErr != nil {
+	if !control.completed() || !readable || recheckErr != nil || crossReadIncomplete {
 		// Without the control, an endpoint open to everyone looks the same.
 		incomplete = errors.Join(incomplete, fmt.Errorf("%w: anonymous control for the verified continuation did not finish", attack.ErrInconclusive))
 		finding.Severity = "medium"
@@ -258,45 +298,49 @@ func delegationResult(resp *attack.Response, requestID string) bool {
 }
 
 // continueTask distinguishes denial from an unanswered probe.
-func (e *DelegationIntegrityExecutor) continueTask(ctx context.Context, c *attack.HTTPClient, endpoint string, extraHeaders map[string]string, taskID, contextID, marker string) continuationOutcomes {
-	v1Headers := a2aVersionHeaders(extraHeaders, "1.0")
-	requestID := "batesian-deleg-cont-" + marker + "-v1"
-	resp, err := c.POST(ctx, endpoint, v1Headers, map[string]interface{}{
-		"jsonrpc": "2.0",
-		"id":      requestID,
-		"method":  "SendMessage",
-		"params": map[string]interface{}{
-			"configuration": map[string]interface{}{"returnImmediately": true},
-			"message": map[string]interface{}{
-				"role":      1, // USER
-				"parts":     []interface{}{map[string]string{"text": "batesian delegation continuation " + marker + "-v1"}},
-				"messageId": requestID,
-				"taskId":    taskID,
-				"contextId": contextID,
-			},
-		},
-	})
-	first := classifyContinuation(resp, err, requestID)
-	if first == continuationAccepted {
+func (e *DelegationIntegrityExecutor) continueTask(ctx context.Context, c *attack.HTTPClient, endpoint string, extraHeaders map[string]string, taskID, contextID, marker string, anonymous bool) continuationOutcomes {
+	first := e.continueTaskOnWire(ctx, c, endpoint, extraHeaders, taskID, contextID, marker, 0, anonymous)
+	if first == continuationAccepted || first == continuationOtherTask {
 		return continuationOutcomes{first}
 	}
-	requestID = "batesian-deleg-cont-" + marker + "-v03"
-	resp, err = c.POST(ctx, endpoint, a2aVersionHeaders(extraHeaders, ""), map[string]interface{}{
-		"jsonrpc": "2.0",
-		"id":      requestID,
-		"method":  "message/send",
-		"params": map[string]interface{}{
-			"message": map[string]interface{}{
-				"role":      "user",
-				"parts":     []interface{}{map[string]string{"kind": "text", "text": "batesian delegation continuation " + marker + "-v03"}},
-				"messageId": requestID,
-				"taskId":    taskID,
-				"contextId": contextID,
-			},
-		},
-	})
-	second := classifyContinuation(resp, err, requestID)
+	second := e.continueTaskOnWire(ctx, c, endpoint, extraHeaders, taskID, contextID, marker, 1, anonymous)
 	return continuationOutcomes{first, second}
+}
+
+func (e *DelegationIntegrityExecutor) continueTaskOnWire(ctx context.Context, c *attack.HTTPClient, endpoint string, extraHeaders map[string]string, taskID, contextID, marker string, wire int, anonymous bool) continuationOutcome {
+	method, version, suffix := "SendMessage", "1.0", "-v1"
+	var role interface{} = 1
+	part := map[string]string{"text": "batesian delegation continuation " + marker + suffix}
+	if wire == 1 {
+		method, version, suffix = "message/send", "", "-v03"
+		role = "user"
+		part = map[string]string{"kind": "text", "text": "batesian delegation continuation " + marker + suffix}
+	}
+	requestID := "batesian-deleg-cont-" + marker + suffix
+	params := map[string]interface{}{
+		"message": map[string]interface{}{
+			"role": role, "parts": []interface{}{part}, "messageId": requestID,
+			"taskId": taskID, "contextId": contextID,
+		},
+	}
+	if wire == 0 {
+		params["configuration"] = map[string]interface{}{"returnImmediately": true}
+	}
+	resp, err := c.POST(ctx, endpoint, a2aVersionHeaders(extraHeaders, version), map[string]interface{}{
+		"jsonrpc": "2.0", "id": requestID, "method": method, "params": params,
+	})
+	outcome := classifyContinuation(resp, err, requestID)
+	if anonymous {
+		if outcome == continuationAuthenticationFailed {
+			return continuationDenied
+		}
+		if outcome == continuationAccepted {
+			if replyTask, _ := extractTaskContext(resp.Body); replyTask != "" && replyTask != taskID {
+				return continuationOtherTask
+			}
+		}
+	}
+	return outcome
 }
 
 func classifyContinuation(resp *attack.Response, err error, requestID string) continuationOutcome {
@@ -306,7 +350,10 @@ func classifyContinuation(resp *attack.Response, err error, requestID string) co
 	if delegationResult(resp, requestID) {
 		return continuationAccepted
 	}
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+	if resp.StatusCode == 401 {
+		return continuationAuthenticationFailed
+	}
+	if resp.StatusCode == 403 {
 		return continuationDenied
 	}
 	if !resp.IsSuccess() && resp.StatusCode != 400 && resp.StatusCode != 404 {
@@ -324,32 +371,51 @@ func classifyContinuation(resp *attack.Response, err error, requestID string) co
 		envelope.ID != requestID || envelope.Error == nil {
 		return continuationUnobserved
 	}
-	if envelope.Error.Code == -32001 || attack.AuthFlavoredMessage(envelope.Error.Message) {
-		return continuationDenied
+	if envelope.Error.Code == -32602 {
+		return continuationUnobserved
 	}
 	if envelope.Error.Code == jsonRPCMethodNotFound || envelope.Error.Code == a2aUnsupportedOperation || envelope.Error.Code == -32009 {
 		return continuationUnsupported
 	}
+	if envelope.Error.Code == -32001 {
+		return continuationDenied
+	}
+	message := strings.ToLower(envelope.Error.Message)
+	for _, word := range []string{"authentic", "credential", "invalid token", "missing token", "expired token", "log in", "login"} {
+		if strings.Contains(message, word) {
+			return continuationAuthenticationFailed
+		}
+	}
+	if attack.AuthFlavoredMessage(message) {
+		return continuationDenied
+	}
 	return continuationUnobserved
 }
 
-func (e *DelegationIntegrityExecutor) waitForOwnerMarker(ctx context.Context, c *attack.HTTPClient, endpoint string, headers map[string]string, taskID, marker, randID string) (readable bool, found uint8, err error) {
-	delays := []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second}
+func (e *DelegationIntegrityExecutor) waitForOwnerMarker(ctx context.Context, c *attack.HTTPClient, endpoint string, headers map[string]string, taskID, marker, randID string, stop func(uint8) bool) (readable bool, found uint8, err error) {
+	delays := e.pollDelays
+	if delays == nil {
+		delays = []time.Duration{0, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second}
+	}
 	for attempt, delay := range delays {
 		if delay > 0 {
 			select {
 			case <-ctx.Done():
-				return readable, 0, ctx.Err()
+				return readable, found, ctx.Err()
 			case <-time.After(delay):
 			}
 		}
 		read, match := e.ownerHistoryHasMarker(ctx, c, endpoint, headers, taskID, marker, randID, attempt)
-		readable = readable || read
-		if match != 0 {
-			return true, match, nil
+		readable = read
+		found |= match
+		if ctx.Err() != nil {
+			return readable, found, ctx.Err()
+		}
+		if found != 0 && (stop == nil || stop(found)) {
+			return readable, found, nil
 		}
 	}
-	return readable, 0, nil
+	return readable, found, nil
 }
 
 func (e *DelegationIntegrityExecutor) ownerHistoryHasMarker(ctx context.Context, c *attack.HTTPClient, endpoint string, extraHeaders map[string]string, taskID, marker, randID string, attempt int) (readable bool, found uint8) {
