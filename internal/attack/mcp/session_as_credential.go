@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
 )
@@ -80,7 +81,8 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 
 		// Step 2: the session must actually work when presented with the credential,
 		// or there is nothing to strip.
-		if v := e.toolsList(ctx, client, ep, session, authed, listAuthOnly); v != accessGranted {
+		v, baseline := e.toolsList(ctx, client, ep, session, authed, listAuthOnly)
+		if v != accessGranted {
 			if v == accessUndetermined {
 				unfinished(
 					"the credentialled call presenting the server's own session id at %s returned "+
@@ -131,7 +133,8 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 					"the anonymous initialized notification at %s did not complete", ep)
 				return nil, false
 			}
-			switch e.toolsList(ctx, client, ep, anonSession, nil, listAuthOnly) {
+			v, _ := e.toolsList(ctx, client, ep, anonSession, nil, listAuthOnly)
+			switch v {
 			case accessGranted:
 				// Anonymous list access does not prove session-based authentication.
 				return nil, true
@@ -158,7 +161,8 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		// the session id.
 		noSession := session
 		noSession.SessionID = ""
-		switch e.toolsList(ctx, client, ep, noSession, nil, listSessionOrAuth) {
+		v, _ = e.toolsList(ctx, client, ep, noSession, nil, listSessionOrAuth)
+		switch v {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
@@ -176,20 +180,24 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		bogusSession := session
 		bogusSession.SessionID = bogus
 		var controlIncomplete string
-		switch e.toolsList(ctx, client, ep, bogusSession, nil, listSessionOrAuth) {
+		v, _ = e.toolsList(ctx, client, ep, bogusSession, nil, listSessionOrAuth)
+		switch v {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
 			controlIncomplete = "the never-issued session-id control at %s returned neither a tool listing nor a refusal, " +
 				"so whether the server accepts any session id could not be established"
-			unfinished(controlIncomplete, ep)
 		}
 
 		// Step 6: the real session id, no credential.
-		switch e.toolsList(ctx, client, ep, session, nil, listAuthOnly) {
+		v, stripped := e.toolsList(ctx, client, ep, session, nil, listAuthOnly)
+		switch v {
 		case accessRefused:
 			return nil, true // the session carries no authority: secure
 		case accessUndetermined:
+			if controlIncomplete != "" {
+				unfinished(controlIncomplete, ep)
+			}
 			unfinished(
 				"the credential-stripped call presenting the real session id at %s returned neither "+
 					"a tool listing nor a refusal, so whether the session alone authorizes was never "+
@@ -197,7 +205,11 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			return nil, false
 		}
 
+		if controlIncomplete == "" && !sameToolListing(baseline, stripped) {
+			controlIncomplete = "the credential-stripped listing at %s did not establish access to the full credentialed listing"
+		}
 		if controlIncomplete != "" {
+			unfinished(controlIncomplete, ep)
 			partial = append(partial, incompleteSessionFinding(e.rule, ep,
 				"tools/list with the issued session and no credential returned a tool listing",
 				fmt.Sprintf(controlIncomplete, ep)))
@@ -278,7 +290,7 @@ const (
 // toolsList checks for a tool listing or an explicit auth refusal. The no-session
 // and never-issued-session controls also accept explicit session refusals.
 func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *attack.HTTPClient,
-	endpoint string, session mcpSession, headers map[string]string, mode listVerdictMode) accessVerdict {
+	endpoint string, session mcpSession, headers map[string]string, mode listVerdictMode) (accessVerdict, map[string]interface{}) {
 	h := session.header()
 	if h == nil {
 		h = map[string]string{}
@@ -292,27 +304,33 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 		"method":  "tools/list",
 		"params":  map[string]interface{}{},
 	})
+	if err != nil || resp == nil {
+		return accessUndetermined, nil
+	}
+	body, _ := parseResponseBody(resp.Body)
 	if mode == listAuthOnly {
-		return requireToolListing(classifyAuthAccess(resp, err, 2), resp)
-	}
-	if resp != nil {
-		code, _ := jsonRPCErrorCode(resp.Body)
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError || code == -32603 {
-			return accessUndetermined
+		if sessionAuthRefusal(resp, 2) {
+			return accessRefused, nil
 		}
+		return requireToolListing(classifyAuthAccess(resp, nil, 2), resp), body
 	}
-	// A generic error cannot establish an auth or session boundary.
-	verdict := requireToolListing(classifyAccess(resp, err, 2), resp)
-	if verdict == accessRefused && classifyAuthAccess(resp, err, 2) != accessRefused &&
-		resp.StatusCode != http.StatusNotFound &&
-		!sessionRefusalError(resp.Body) {
-		return accessUndetermined
+	// These statuses refuse access even when the body reports an internal error.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
+		resp.StatusCode == http.StatusNotFound {
+		return accessRefused, nil
 	}
-	// A bodyless 404 rejects a missing or never-issued session at this endpoint.
-	if verdict == accessUndetermined && resp != nil && resp.StatusCode == http.StatusNotFound {
-		return accessRefused
+	if sessionAuthRefusal(resp, 2) || sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
+		return accessRefused, nil
 	}
-	return verdict
+	// A bare 400 can reject the missing header. An unrelated error cannot.
+	if session.SessionID == "" && resp.StatusCode == http.StatusBadRequest &&
+		strings.TrimSpace(string(resp.Body)) == "" {
+		return accessRefused, nil
+	}
+	if resp.IsSuccess() && matchesRPCID(body, 2) && validRPCResult(body) && hasToolListing(body) {
+		return accessGranted, body
+	}
+	return accessUndetermined, nil
 }
 
 func (e *SessionAsCredentialExecutor) finding(endpoint, anonSession string) attack.Finding {
@@ -344,7 +362,8 @@ func (e *SessionAsCredentialExecutor) finding(endpoint, anonSession string) atta
 				"%s"+
 				"tools/list with no session and no credential: refused\n"+
 				"tools/list with a never-issued session id and no credential: refused\n"+
-				"tools/list with the issued session id and NO credential: answered",
+				"tools/list with the issued session id and NO credential: answered\n"+
+				"tool inventory comparison: same full listing (names omitted)",
 			endpoint, anonLine),
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,

@@ -104,6 +104,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	if seeded.SessionID != "" && seeded.SessionID != fixed {
 		return nil, nil
 	}
+	echoed := seeded.SessionID == fixed
 	seeded.SessionID = fixed
 
 	initialized, initErr := client.POST(ctx, ep, seeded.header(), map[string]interface{}{
@@ -133,11 +134,14 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	// all - not fixation - so suppress.
 	unissued := seeded
 	unissued.SessionID = unseeded
-	switch e.sessionAccepted(ctx, client, unissued, nil, false) {
+	switch e.sessionAccepted(ctx, client, unissued, nil, true) {
 	case accessGranted:
 		return nil, nil
 	case accessUndetermined:
 		reason := "the never-initialized control returned neither a tool listing nor a session refusal"
+		if !echoed {
+			return nil, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
+		}
 		finding := incompleteSessionFinding(e.rule, ep,
 			"tools/list with the client-chosen session id returned a tool listing", reason)
 		return []attack.Finding{finding}, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
@@ -210,7 +214,7 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	}
 	if !resp.IsSuccess() || !initializeSucceeded(resp.Body) {
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || sessionRefusalError(resp.Body) {
+			resp.StatusCode == http.StatusForbidden || sessionRefusalResponse(resp, 1) {
 			return session, accessRefused
 		}
 		return session, accessUndetermined
@@ -219,13 +223,73 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 }
 
 func sessionRefusalError(body []byte) bool {
-	if _, ok := jsonRPCErrorCode(body); !ok {
+	if code, ok := jsonRPCErrorCode(body); !ok || code == -32603 {
 		return false
 	}
-	message := strings.ToLower(jsonRPCErrorMessage(body))
+	return sessionRefusalMessage(jsonRPCErrorMessage(body), false)
+}
+
+func sessionRefusalMessage(message string, allowServer bool) bool {
+	message = strings.ToLower(strings.TrimSpace(message))
+	if allowServer && strings.TrimPrefix(message, "bad request: ") == "server not initialized" {
+		return true
+	}
 	return strings.Contains(message, "invalid session") || strings.Contains(message, "unknown session") ||
 		strings.Contains(message, "unrecognized session") || strings.Contains(message, "session not found") ||
-		strings.Contains(message, "no valid session") || strings.Contains(message, "not initialized")
+		strings.Contains(message, "no valid session") || strings.Contains(message, "session not initialized") ||
+		strings.Contains(message, "session is not initialized") || strings.Contains(message, "missing session id") ||
+		strings.Contains(message, "mcp-session-id header is required") ||
+		strings.Contains(message, "a new session can only be created by an initialize request")
+}
+
+// Session refusals also accept the Python SDK's fixed "server-error" ID.
+func sessionRefusalResponse(resp *attack.Response, expectedID int) bool {
+	if !sessionResponseStatus(resp) {
+		return false
+	}
+	if code, ok := jsonRPCErrorCode(resp.Body); !ok || code == -32603 {
+		return false
+	}
+	if !sessionRefusalMessage(jsonRPCErrorMessage(resp.Body), resp.StatusCode >= 400) {
+		return false
+	}
+	body, ok := parseResponseBody(resp.Body)
+	if !ok || body["id"] != nil && !matchesRPCID(body, expectedID) && !matchesRPCStringID(body, "server-error") {
+		return false
+	}
+	if _, exists := body["id"]; !exists {
+		body["id"] = nil
+	}
+	return validRPCError(body)
+}
+
+// Plain text counts only for short session refusals in the controls.
+func sessionPlainTextRefusal(resp *attack.Response) bool {
+	if !sessionResponseStatus(resp) || resp.StatusCode < 400 || len(resp.Body) > 512 {
+		return false
+	}
+	contentType, _, _ := strings.Cut(resp.Headers.Get("Content-Type"), ";")
+	if contentType != "" && !strings.EqualFold(strings.TrimSpace(contentType), "text/plain") {
+		return false
+	}
+	message := strings.TrimSpace(string(resp.Body))
+	if strings.ContainsAny(message, "{}[]<>\r\n\"") {
+		return false
+	}
+	return sessionRefusalMessage(message, true)
+}
+
+// sessionResponseStatus excludes timeouts, rate limits, and server failures.
+func sessionResponseStatus(resp *attack.Response) bool {
+	return resp.IsSuccess() || resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
+}
+
+// Auth errors must answer this request. A code alone does not establish a denial.
+func sessionAuthRefusal(resp *attack.Response, expectedID int) bool {
+	body, ok := parseResponseBody(resp.Body)
+	return sessionResponseStatus(resp) && ok && matchesRPCID(body, expectedID) &&
+		validRPCError(body) && attack.AuthFlavoredMessage(jsonRPCErrorMessage(resp.Body))
 }
 
 // sessionAccepted reports whether a follow-up call presenting sessionID is
@@ -246,25 +310,16 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 	if err != nil || resp == nil {
 		return accessUndetermined
 	}
-	response, parsed := parseResponseBody(resp.Body)
-	matched := parsed && matchesRPCID(response, 2)
-	sessionRefusal := sessionRefusalError(resp.Body)
-	if !resp.IsSuccess() {
-		// An auth status rejects a cross-principal borrow, but does not say
-		// whether the supplied session exists. Only the borrow allows it here.
-		if resp.StatusCode == http.StatusNotFound || sessionRefusal ||
-			allowAuthRefusal && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return accessRefused
-		}
-		return accessUndetermined
-	}
-	if !matched {
-		return accessUndetermined
-	}
-	if validRPCError(response) && sessionRefusal {
+	// The control uses the credential that already worked with the chosen ID.
+	// The first follow-up cannot draw that conclusion from an auth status.
+	if resp.StatusCode == http.StatusNotFound ||
+		allowAuthRefusal && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) ||
+		sessionRefusalResponse(resp, 2) || allowAuthRefusal &&
+		(sessionAuthRefusal(resp, 2) || sessionPlainTextRefusal(resp)) {
 		return accessRefused
 	}
-	if validRPCResult(response) && hasToolListing(response) {
+	response, parsed := parseResponseBody(resp.Body)
+	if resp.IsSuccess() && parsed && matchesRPCID(response, 2) && validRPCResult(response) && hasToolListing(response) {
 		return accessGranted
 	}
 	return accessUndetermined

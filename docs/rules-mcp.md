@@ -915,14 +915,24 @@ random suffixes. Header format checks must not decide the comparison.
 
 A call counts as accepted only when its matching result carries a `tools` array.
 An empty array is valid. A null result or `{}` leaves the check incomplete.
-HTTP 401 or 403 alone does not establish whether a session was adopted. HTTP 404
-or an explicit session error rejects the session. HTTP auth refusals reject a
-cross-principal borrow.
+HTTP 401 or 403 rejects the seeded initialize. On the first follow-up, either
+status alone leaves session acceptance unknown. Once that follow-up succeeds,
+401 or 403 rejects the never-initialized control with the same credential.
+HTTP 404 also rejects a session. A JSON-RPC session refusal must match the
+request ID or have a null, missing, or exact `server-error` ID. Other mismatched
+IDs do not count. The never-initialized control also accepts a plain text session
+refusal of at most 512 bytes on 4xx. HTTP 408, HTTP 429, HTTP 5xx, and JSON-RPC
+errors with code -32603 do not establish a session refusal. "Server not
+initialized" counts on 4xx. Unrelated backend errors do not count.
+HTTP auth refusals and matching JSON-RPC auth errors complete a cross-principal
+denial. An unfinished borrow leaves the base fixation finding confirmed, but
+returns inconclusive for the borrow.
 
-If the follow-up worked but the never-initialized control did not finish, the
-rule returns a medium risk indicator and inconclusive. An echo alone or an
-unjudged follow-up returns inconclusive without a finding. Unconfirmed sessions
-are not published for later rules.
+If initialize echoed the chosen ID and the follow-up worked, an unfinished
+never-initialized control yields a medium risk indicator and inconclusive.
+Without that echo, an unfinished control yields inconclusive alone. An echo
+alone or an unjudged follow-up also yields inconclusive without a finding.
+Unconfirmed sessions are not published for later rules.
 
 A **confirmed** finding is raised only when the pre-seeded id is accepted while
 the un-initialized id is rejected - proving sessions are enforced yet a
@@ -1210,23 +1220,42 @@ implementation metadata does not prevent that access check.
 
 A `tools/list` call counts as answered only when its matching result carries a
 `tools` array. A null result or `{}` leaves the check incomplete. An empty array
-is valid, but does not prove access to protected tools. The rule does not compare
-tool names; filtered lists still need manual review.
+is valid, but does not prove access to protected tools. Confirmation requires the
+same full listing with and without the credential. The rule compares tool names
+in memory, regardless of order, and never reports them. An empty stripped list
+after a non-empty baseline, a disjoint list, or a partial match yields a medium
+risk indicator and inconclusive. A listing with more pages or invalid names is
+also uncertain. These cases need manual review.
 
-HTTP 429, HTTP 5xx, and unrelated JSON-RPC errors do not count as control refusals.
+The no-session control accepts a bare HTTP 400 or an explicit missing-session
+error. This includes a required Mcp-Session-Id header, a missing session ID, or
+a request that must initialize a new session first. An unrelated HTTP 400 error
+does not count. Both session controls accept HTTP 401, 403, and 404 even with
+an internal-error code in the body. Matching explicit auth errors count on 2xx
+and any 4xx except 408 and 429. JSON-RPC session errors may have a null, missing,
+or exact `server-error` ID. Other mismatched IDs do not count. Both session
+controls accept a plain text session refusal of at most 512 bytes on 4xx.
+"Server not initialized" counts on 4xx. HTTP 408, HTTP 429, HTTP 5xx, and unrelated
+backend errors leave the controls unfinished. An internal-error code alone does
+not establish a refusal.
+
 If the credential-stripped listing works after the auth and no-session controls
 refuse access, but the never-issued-id control is unfinished, the rule returns a
-medium risk indicator and inconclusive. Other unfinished checks return
-inconclusive without a finding. Indicators require manual verification.
+medium risk indicator and inconclusive. If the final replay is clearly refused,
+that unfinished control no longer matters and this endpoint is clean. Other
+unfinished checks return inconclusive without a finding. Indicators require
+manual verification.
 
 If the real session expires during the comparison, the result is inconclusive
-rather than clean. The same applies when a check fails at one candidate endpoint
-and a later one comes back clean or produces a finding. Observed findings are
-retained alongside the inconclusive result.
+rather than clean. Once a credentialed initialize succeeds, unfinished checks
+at that endpoint remain visible even if a later endpoint is clean or confirms a
+finding. Observed findings are retained alongside the inconclusive result.
+Failed credentialed initialize attempts are discovery failures and may be
+superseded by a later endpoint result.
 
-A **confirmed** finding requires step 6 to be answered and all controls to refuse
-access. Steps 5 and 6 differ only in the session id, so it is provably the
-deciding factor rather than an inference. When step 3 produced an anonymous
+A **confirmed** finding requires step 6 to return the same full listing as step 2
+and all controls to refuse access. Steps 5 and 6 differ only in the session ID.
+That comparison shows which ID allowed access. When step 3 produced an anonymous
 session, steps 3 and 6 form a second and stronger such pair: both ids were minted
 by this server, and the only difference is whether a credential was presented when
 they were opened. Step 3 is what separates a server that

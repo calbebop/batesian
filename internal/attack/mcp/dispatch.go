@@ -237,6 +237,38 @@ func hasToolListing(body map[string]interface{}) bool {
 	return ok
 }
 
+// sameToolListing compares names in memory. It never returns server content.
+func sameToolListing(baseline, stripped map[string]interface{}) bool {
+	names := func(body map[string]interface{}) (map[string]int, bool) {
+		result, _ := body["result"].(map[string]interface{})
+		tools, ok := result["tools"].([]interface{})
+		if !ok || result["nextCursor"] != nil && result["nextCursor"] != "" {
+			return nil, false
+		}
+		counts := make(map[string]int, len(tools))
+		for _, item := range tools {
+			tool, _ := item.(map[string]interface{})
+			name, ok := tool["name"].(string)
+			if !ok || name == "" {
+				return nil, false
+			}
+			counts[name]++
+		}
+		return counts, true
+	}
+	want, wantOK := names(baseline)
+	got, gotOK := names(stripped)
+	if !wantOK || !gotOK || len(want) != len(got) {
+		return false
+	}
+	for name, count := range want {
+		if got[name] != count {
+			return false
+		}
+	}
+	return true
+}
+
 // requireToolListing downgrades a granted tools/list verdict to undetermined
 // when the result has no tools array.
 func requireToolListing(verdict accessVerdict, resp *attack.Response) accessVerdict {
