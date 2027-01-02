@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"strings"
 
@@ -32,27 +34,16 @@ func (e *BatchBypassExecutor) Execute(ctx context.Context, target string, opts a
 	// server's auth gate. Injecting opts.Token would mask the bypass.
 	client := attack.NewUnauthHTTPClient(opts, vars)
 
-	var incomplete, unjudged error
+	var incomplete error
 	findings, err := probeCandidates(vars.BaseURL, func(ep string) ([]attack.Finding, bool) {
 		result, reached, probeErr := e.probeEndpoint(ctx, client, ep)
-		if reached {
-			incomplete = probeErr
-		} else if unjudged == nil {
-			unjudged = probeErr
-		}
+		incomplete = errors.Join(incomplete, probeErr)
 		return result, reached
 	})
-	if len(findings) == 0 && incomplete == nil {
-		// A clean or unanswered later candidate must not hide an unjudged control.
-		incomplete = unjudged
+	if incomplete != nil {
+		return findings, incomplete
 	}
-	if len(findings) != 0 || err != nil {
-		if incomplete != nil {
-			return findings, incomplete
-		}
-		return findings, err
-	}
-	return nil, incomplete
+	return findings, err
 }
 
 // probeEndpoint runs the bypass check against a single candidate endpoint.
@@ -124,8 +115,8 @@ func (e *BatchBypassExecutor) probeEndpoint(ctx context.Context, client *attack.
 		return findings, true, err
 
 	case hasAuthError(ctrl.Body):
-		return nil, false, fmt.Errorf("%w: the initialize control at %s returned an auth error that did not match the request",
-			attack.ErrInconclusive, ep)
+		return nil, false, fmt.Errorf("%w: initialize auth control at %s was not judged",
+			attack.ErrInconclusive, attack.RedactURL(ep))
 
 	default:
 		return nil, false, nil // not an MCP endpoint
@@ -243,7 +234,7 @@ func ambiguousMCPBatchResponse(resp *attack.Response, requestID int) bool {
 }
 
 func mcpBatchRejectedError(rawID, rawError json.RawMessage, requestID int) bool {
-	if string(rawID) != "null" {
+	if len(rawID) != 0 && string(rawID) != "null" {
 		var id int
 		if json.Unmarshal(rawID, &id) != nil || id != requestID {
 			return false
@@ -292,7 +283,19 @@ func isAuthRejection(resp *attack.Response, requestID int) bool {
 		return false
 	}
 	body, ok := parseResponseBody(resp.Body)
-	return ok && body["result"] == nil && (body["id"] == nil || matchesRPCID(body, requestID))
+	if !ok || body["result"] != nil {
+		return false
+	}
+	if body["id"] == nil {
+		return true
+	}
+	id, ok := body["id"].(json.Number)
+	if !ok {
+		return false
+	}
+	// Compare exact numeric values without rounding or coercing string IDs.
+	value, ok := new(big.Rat).SetString(id.String())
+	return ok && value.Cmp(big.NewRat(int64(requestID), 1)) == 0
 }
 
 // hasAuthError reports whether a body carries an error with auth wording,
