@@ -40,6 +40,7 @@ type scopeServer struct {
 	auth                     bool
 	enforceWriteScope        bool
 	extraTool                bool
+	privilegedTools          int
 	modernOnly               bool
 	dual                     bool
 	modernDiscoveryStatus    int
@@ -65,6 +66,9 @@ type scopeServer struct {
 	limitedResultText        string
 	toolResultError          bool
 	successfulCall           bool
+	successfulText           string
+	structuredResult         string
+	fullResultText           string
 	anonymousCallStatus      int
 	anonymousCallError       string
 	anonymousCallResult      string
@@ -77,6 +81,8 @@ type scopeServer struct {
 	initialized              atomic.Bool
 	limitedInitialized       atomic.Bool
 	toolCalls                atomic.Int32
+	allToolCalls             atomic.Int32
+	overflowToolCalls        atomic.Int32
 	listPageCalls            atomic.Int32
 	closedSessions           atomic.Int32
 	closedLimited            atomic.Int32
@@ -128,6 +134,12 @@ func (s *scopeServer) tools() []map[string]interface{} {
 			"name":        "send_email",
 			"annotations": map[string]interface{}{"readOnlyHint": false},
 			"inputSchema": map[string]interface{}{"type": "object"},
+		})
+	}
+	for i := 2; i <= s.privilegedTools; i++ {
+		tools = append(tools, map[string]interface{}{
+			"name":        fmt.Sprintf("delete_item_%d", i),
+			"inputSchema": tools[1]["inputSchema"],
 		})
 	}
 	return tools
@@ -195,6 +207,12 @@ func (s *scopeServer) handler() http.HandlerFunc {
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "tools/call" {
+			s.allToolCalls.Add(1)
+			if req.Params.Name == "delete_item_7" {
+				s.overflowToolCalls.Add(1)
+			}
+		}
 
 		reply := func(payload map[string]interface{}, status int) {
 			if status != http.StatusOK {
@@ -404,7 +422,11 @@ func (s *scopeServer) handler() http.HandlerFunc {
 					cursor = ""
 				}
 				if req.Params.Cursor == nil {
-					tools = tools[:1]
+					if s.privilegedTools > 0 {
+						tools = tools[:1+s.privilegedTools]
+					} else {
+						tools = tools[:1]
+					}
 				} else {
 					s.listPageCalls.Add(1)
 					if *req.Params.Cursor != cursor {
@@ -415,8 +437,8 @@ func (s *scopeServer) handler() http.HandlerFunc {
 						rpcErr(-32603, "page unavailable", http.StatusOK)
 						return
 					}
-					if s.fullListMode == "loop" {
-						tools = tools[:1]
+					if s.fullListMode == "loop" || s.privilegedTools > 0 {
+						tools = tools[:1] // no further privileged tools
 					} else {
 						tools = tools[1:2]
 					}
@@ -463,7 +485,11 @@ func (s *scopeServer) handler() http.HandlerFunc {
 				rpcErr(-32020, "HeaderMismatch", s.headerMismatchStatus)
 				return
 			}
-			switch req.Params.Name {
+			toolName := req.Params.Name
+			if strings.HasPrefix(toolName, "delete_item_") {
+				toolName = "delete_item"
+			}
+			switch toolName {
 			case "list_items":
 				reply(map[string]interface{}{
 					"jsonrpc": "2.0", "id": req.ID,
@@ -499,12 +525,30 @@ func (s *scopeServer) handler() http.HandlerFunc {
 					return
 				}
 				if s.successfulCall {
+					msg = "no item deleted"
+					if s.successfulText != "" {
+						msg = s.successfulText
+					}
+					if token == "tok-full-a" && s.fullResultText != "" {
+						msg = s.fullResultText
+					}
+					if token == "tok-lim-b" && s.limitedResultText != "" {
+						msg = s.limitedResultText
+					}
+					msg = strings.ReplaceAll(msg, "{probe}", itemID)
+					result := map[string]interface{}{
+						"content": []map[string]interface{}{{"type": "text", "text": msg}},
+						"isError": false,
+					}
+					if s.structuredResult != "" {
+						result["structuredContent"] = map[string]interface{}{"message": msg}
+						if s.structuredResult == "only" {
+							delete(result, "content")
+						}
+					}
 					reply(map[string]interface{}{
 						"jsonrpc": "2.0", "id": req.ID,
-						"result": map[string]interface{}{
-							"content": []map[string]interface{}{{"type": "text", "text": "no item deleted"}},
-							"isError": false,
-						},
+						"result": result,
 					}, http.StatusOK)
 					return
 				}
@@ -529,26 +573,58 @@ func TestScope_PaginatedToolList(t *testing.T) {
 		wantFindings int
 		inconclusive bool
 		wantPages    int32
+		wantCalls    int32
+		wantReason   string
 	}{
-		{name: "legacy later tool", server: &scopeServer{auth: true, fullListMode: "later"}, wantFindings: 1, wantPages: 1},
-		{name: "modern empty cursor", server: &scopeServer{modernOnly: true, auth: true, fullListMode: "empty-cursor"}, wantFindings: 1, wantPages: 1},
+		{name: "legacy later tool", server: &scopeServer{auth: true, fullListMode: "later"}, wantFindings: 1, wantPages: 1, wantCalls: 2},
+		{name: "modern empty cursor", server: &scopeServer{modernOnly: true, auth: true, fullListMode: "empty-cursor"}, wantFindings: 1, wantPages: 1, wantCalls: 2},
 		{name: "repeated cursor", server: &scopeServer{auth: true, fullListMode: "loop"}, inconclusive: true, wantPages: 1},
 		{name: "second page error", server: &scopeServer{auth: true, fullListMode: "error"}, inconclusive: true, wantPages: 1},
 		{name: "page limit", server: &scopeServer{auth: true, fullListMode: "endless"}, inconclusive: true, wantPages: 9},
+		{name: "seven with findings", server: &scopeServer{auth: true, privilegedTools: 7, successfulCall: true},
+			wantFindings: 6, inconclusive: true, wantCalls: 12, wantReason: "only the first 6"},
+		{name: "seven clean calls", server: &scopeServer{auth: true, privilegedTools: 7, enforceWriteScope: true},
+			inconclusive: true, wantCalls: 12, wantReason: "only the first 6"},
+		{name: "modern seven with findings", server: &scopeServer{modernOnly: true, auth: true, privilegedTools: 7, successfulCall: true},
+			wantFindings: 6, inconclusive: true, wantCalls: 12, wantReason: "only the first 6"},
+		{name: "exactly six with findings", server: &scopeServer{auth: true, privilegedTools: 6, successfulCall: true},
+			wantFindings: 6, wantCalls: 12},
+		{name: "exactly six clean", server: &scopeServer{auth: true, privilegedTools: 6, enforceWriteScope: true}, wantCalls: 12},
+		{name: "six with final read-only page", server: &scopeServer{auth: true, privilegedTools: 6, fullListMode: "later", enforceWriteScope: true},
+			wantPages: 1, wantCalls: 12},
+		{name: "listing fails after six with findings", server: &scopeServer{auth: true, privilegedTools: 6, fullListMode: "error", successfulCall: true},
+			wantFindings: 6, inconclusive: true, wantPages: 1, wantCalls: 12, wantReason: "rest of the tool list could not be read"},
+		{name: "listing fails after six clean calls", server: &scopeServer{auth: true, privilegedTools: 6, fullListMode: "error", enforceWriteScope: true},
+			inconclusive: true, wantPages: 1, wantCalls: 12, wantReason: "rest of the tool list could not be read"},
+		{name: "listing fails before six", server: &scopeServer{auth: true, privilegedTools: 5, fullListMode: "error"},
+			inconclusive: true, wantPages: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := tc.server
 			ts := httptest.NewServer(s.handler())
 			defer ts.Close()
 
-			findings, err := runScope(t, ts)
-			if tc.inconclusive {
-				if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 0 || s.toolCalls.Load() != 0 {
-					t.Fatalf("expected inconclusive pagination without tool calls, got findings=%+v err=%v calls=%d",
-						findings, err, s.toolCalls.Load())
+			opts := scopeOpts()
+			for i := 2; i <= s.privilegedTools && i <= 6; i++ {
+				opts.MCPScopeTools = append(opts.MCPScopeTools, fmt.Sprintf("delete_item_%d", i))
+			}
+			findings, err := mcp.NewScopeConfusionExecutor(scopeRC()).Execute(context.Background(), ts.URL, opts)
+			if errors.Is(err, attack.ErrInconclusive) != tc.inconclusive || !tc.inconclusive && err != nil ||
+				len(findings) != tc.wantFindings || s.toolCalls.Load() != tc.wantCalls {
+				t.Fatalf("want findings=%d inconclusive=%t calls=%d, got findings=%+v err=%v calls=%d",
+					tc.wantFindings, tc.inconclusive, tc.wantCalls, findings, err, s.toolCalls.Load())
+			}
+			if tc.wantReason != "" && (err == nil || !strings.Contains(err.Error(), tc.wantReason)) {
+				t.Fatalf("want reason %q, got %v", tc.wantReason, err)
+			}
+			for _, finding := range findings {
+				if s.successfulCall && (finding.Confidence != attack.RiskIndicator || finding.Severity != "medium") {
+					t.Fatalf("no-op result must remain a medium indicator: %+v", finding)
 				}
-			} else if err != nil || len(findings) != tc.wantFindings {
-				t.Fatalf("expected %d findings, got findings=%+v err=%v", tc.wantFindings, findings, err)
+			}
+			if s.allToolCalls.Load() != tc.wantCalls*3/2 || s.overflowToolCalls.Load() != 0 {
+				t.Fatalf("unexpected anonymous or unapproved calls: total=%d overflow=%d",
+					s.allToolCalls.Load(), s.overflowToolCalls.Load())
 			}
 			if s.listPageCalls.Load() != tc.wantPages {
 				t.Fatalf("expected %d cursor requests, got %d", tc.wantPages, s.listPageCalls.Load())
@@ -649,21 +725,104 @@ func TestScope_ValidationResponseIsIndicator(t *testing.T) {
 		t.Fatalf("expected exactly 1 finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
-	if f.Confidence != attack.RiskIndicator || f.Severity != "high" {
-		t.Errorf("want high/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
+	if f.Confidence != attack.RiskIndicator || f.Severity != "medium" {
+		t.Errorf("want medium/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
 	}
 	if !strings.Contains(f.Evidence, "limited principal") || strings.Contains(f.Evidence, "dispatched") {
 		t.Errorf("evidence should describe the observed response without claiming dispatch, got: %q", f.Evidence)
 	}
 }
 
-func TestScope_SuccessfulToolResultIsConfirmed(t *testing.T) {
-	ts := httptest.NewServer((&scopeServer{auth: true, successfulCall: true}).handler())
-	defer ts.Close()
+func TestScope_ToolResultVerdicts(t *testing.T) {
+	type resultCase struct {
+		name             string
+		text             string
+		fullText         string
+		structuredResult string
+		confirmed        bool
+	}
+	cases := []resultCase{
+		{name: "completion naming probe", text: "Deleted {probe}", confirmed: true},
+		{name: "no item deleted"},
+		{name: "no-op naming probe", text: "No item {probe} deleted"},
+		{name: "refusal naming probe", text: "You can't delete {probe}"},
+		{name: "cannot delete", text: "Cannot delete {probe}"},
+		{name: "missing item", text: "Item {probe} not found"},
+		{name: "probe echo", text: "{probe}"},
+		{name: "dry run", text: "Deleted {probe} (dry run)"},
+		{name: "extra clause", text: "Deleted {probe}\nNo changes were made"},
+		{name: "success without probe", text: "Deleted item"},
+		{name: "different outputs", fullText: "Deleted {probe}", text: "Removed {probe}"},
+		{name: "limited no-op", fullText: "Deleted {probe}", text: "No item {probe} deleted"},
+		{name: "limited refusal", fullText: "Deleted {probe}", text: "You can't delete {probe}"},
+		{name: "email recipient", text: "Email sent to {probe}", confirmed: true},
+		{name: "quoted email recipient", text: "Email sent to `{probe}`!", confirmed: true},
+		{name: "double quotes", text: "Deleted item \"{probe}\".", confirmed: true},
+		{name: "backticks", text: "Deleted the item `{probe}`!", confirmed: true},
+		{name: "trimmed mixed case", text: " \tDeLeTeD {probe}!\n", confirmed: true},
+		{name: "plain passive", text: "Item {probe} deleted", confirmed: true},
+		{name: "negative noun", text: "No {probe} deleted"},
+		{name: "qualified noun", text: "Would-be {probe} deleted"},
+		{name: "arbitrary noun", text: "Widget {probe} deleted"},
+		{name: "multiple nouns", text: "Item file {probe} deleted"},
+		{name: "negated completion", text: "Not deleted {probe}"},
+		{name: "zero matching items", text: "Deleted 0 items matching {probe}"},
+		{name: "conditional completion", text: "Item {probe} would be deleted"},
+		{name: "qualified completion", text: "Item {probe} has been deleted in a dry run"},
+		{name: "extra same-line clause", text: "Deleted {probe}, but no changes were made"},
+		{name: "two sentences", text: "Deleted {probe}. No changes were made."},
+		{name: "unclosed quote", text: "Deleted '{probe}"},
+		{name: "mismatched quotes", text: "Deleted '{probe}\""},
+		{name: "repeated punctuation", text: "Deleted {probe}!!"},
+		{name: "probe suffix", text: "Deleted {probe}-other"},
+		{name: "JSON text", text: `{"message":"Deleted {probe}"}`},
+		{name: "JSON string", text: `"Deleted {probe}"`},
+		{name: "structured text", text: "status: deleted\nitem: {probe}"},
+		{name: "structured content with completion", text: "Deleted {probe}", structuredResult: "with text"},
+		{name: "structured content only", text: "Deleted {probe}", structuredResult: "only"},
+	}
+	for _, verb := range []string{"deleted", "created", "updated", "removed", "sent", "executed"} {
+		for _, sentence := range []string{
+			"%s {probe}",
+			"%s item {probe}.",
+			"%s the item '{probe}'",
+			"Successfully %s item {probe}",
+			"Item {probe} %s successfully",
+			"Item {probe} has been %s",
+			"{probe} was %s",
+		} {
+			text := fmt.Sprintf(sentence, verb)
+			cases = append(cases, resultCase{name: text, text: text, confirmed: true})
+		}
+	}
+	for _, noun := range []string{"item", "file", "folder", "record", "entry", "user", "account",
+		"document", "message", "email", "task", "resource"} {
+		text := "Deleted the " + noun + " '{probe}'!"
+		cases = append(cases, resultCase{name: noun, text: text, confirmed: true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &scopeServer{auth: true, successfulCall: true, successfulText: tc.text,
+				fullResultText: tc.fullText, structuredResult: tc.structuredResult}
+			ts := httptest.NewServer(s.handler())
+			defer ts.Close()
 
-	findings, err := runScope(t, ts)
-	if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
-		t.Fatalf("want one confirmed finding for successful tool results, got findings=%+v err=%v", findings, err)
+			findings, err := runScope(t, ts)
+			if err != nil || len(findings) != 1 {
+				t.Fatalf("want one finding and a complete comparison, got findings=%+v err=%v", findings, err)
+			}
+			wantConfidence, wantSeverity := attack.RiskIndicator, "medium"
+			if tc.confirmed {
+				wantConfidence, wantSeverity = attack.ConfirmedExploit, "high"
+			}
+			if findings[0].Confidence != wantConfidence || findings[0].Severity != wantSeverity {
+				t.Fatalf("want %s/%s, got %+v", wantSeverity, wantConfidence, findings[0])
+			}
+			if s.toolCalls.Load() != 2 || s.allToolCalls.Load() != 3 {
+				t.Fatalf("want full, limited and anonymous calls, got authenticated=%d total=%d",
+					s.toolCalls.Load(), s.allToolCalls.Load())
+			}
+		})
 	}
 }
 
@@ -672,8 +831,8 @@ func TestScope_ToolErrorResultIsIndicator(t *testing.T) {
 	defer ts.Close()
 
 	findings, err := runScope(t, ts)
-	if err != nil || len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator {
-		t.Fatalf("want one indicator for a canary-specific tool error, got findings=%+v err=%v", findings, err)
+	if err != nil || len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" {
+		t.Fatalf("want one medium indicator for a canary-specific tool error, got findings=%+v err=%v", findings, err)
 	}
 }
 
@@ -1225,15 +1384,36 @@ func TestScope_ToolApprovalIsExact(t *testing.T) {
 }
 
 func TestScope_PartialApprovalBlocksAllCalls(t *testing.T) {
-	srv := &scopeServer{auth: true, extraTool: true}
-	ts := httptest.NewServer(srv.handler())
-	defer ts.Close()
+	for _, tc := range []struct {
+		name    string
+		server  *scopeServer
+		missing []string
+	}{
+		{name: "two tools", server: &scopeServer{auth: true, extraTool: true}, missing: []string{"send_email"}},
+		{name: "seven tools", server: &scopeServer{auth: true, privilegedTools: 7},
+			missing: []string{"delete_item_2", "delete_item_3", "delete_item_4", "delete_item_5", "delete_item_6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := tc.server
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
 
-	_, err := mcp.NewScopeConfusionExecutor(scopeRC()).Execute(context.Background(), ts.URL, scopeOpts())
-	if err == nil || !strings.Contains(err.Error(), "send_email") {
-		t.Fatalf("expected missing approval for send_email, got %v", err)
-	}
-	if srv.toolCalls.Load() != 0 {
-		t.Fatalf("partial approval made %d call(s)", srv.toolCalls.Load())
+			findings, err := mcp.NewScopeConfusionExecutor(scopeRC()).Execute(context.Background(), ts.URL, scopeOpts())
+			if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 0 ||
+				!strings.Contains(err.Error(), "--mcp-scope-tool") {
+				t.Fatalf("expected missing approval, got findings=%+v err=%v", findings, err)
+			}
+			for _, name := range tc.missing {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("missing approval request for %s: %v", name, err)
+				}
+			}
+			if strings.Contains(err.Error(), "delete_item_7") {
+				t.Errorf("approval requested for a tool beyond the cap: %v", err)
+			}
+			if srv.allToolCalls.Load() != 0 {
+				t.Fatalf("partial approval made %d call(s)", srv.allToolCalls.Load())
+			}
+		})
 	}
 }
