@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -33,19 +32,21 @@ func NewSSEResumeReplayExecutor(r attack.RuleContext) *SSEResumeReplayExecutor {
 
 type sseEvent struct {
 	id, data string
-	ready    bool
+	readAt   time.Time
 }
 
 type sseSample struct {
-	events []sseEvent
-	status int
-	err    error
+	events  []sseEvent
+	status  int
+	err     error
+	readyAt time.Time
 }
 
 type sseResumeResult struct {
-	matched bool
-	private bool
-	reason  string
+	matched     bool
+	private     bool
+	matchedData map[string]bool
+	reason      string
 }
 
 const (
@@ -120,7 +121,7 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 
 	// Capture A before creating B: some servers replace the previous session.
 	// Sequential reads also work when a principal can open only one stream.
-	aEvents, aStatus, aErr := e.sseCollect(ctx, raw, ep, principalA, sessionA, "")
+	aEvents, aStatus, aErr := e.sseCollect(ctx, raw, ep, principalA, sessionA, "", nil)
 	aCheckpoint, aMarkers, aSourceReason := sseSource(ctx, aEvents, aStatus, aErr, sessionA.SessionID, "A")
 
 	sessionB, ok, _, setupReason := e.initialize(ctx, client, ep, principalB)
@@ -134,7 +135,7 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		return nil, true, "a second distinct session was not established"
 	}
 
-	bEvents, bStatus, bErr := e.sseCollect(ctx, raw, ep, principalB, sessionB, "")
+	bEvents, bStatus, bErr := e.sseCollect(ctx, raw, ep, principalB, sessionB, "", nil)
 	bCheckpoint, bMarkers, bSourceReason := sseSource(ctx, bEvents, bStatus, bErr, sessionB.SessionID, "B")
 
 	// Finish both resumes before an ordinary GET can evict either checkpoint.
@@ -159,7 +160,8 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 	var second [2]sseSample
 	var replayed [2]sseResumeResult
 	if first[0].matched || first[1].matched {
-		second = e.capturePair(ctx, raw, ep, principals, sessions)
+		var readyAt, deadline time.Time
+		second, readyAt, deadline = e.capturePair(ctx, raw, ep, principals, sessions)
 		checkpoints = [2]string{}
 		for source := range checkpoints {
 			if !first[source].matched {
@@ -167,7 +169,8 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 			}
 			var eligible []sseEvent
 			for _, event := range second[source].events {
-				if event.ready {
+				if !readyAt.IsZero() && !event.readAt.Before(readyAt.Add(500*time.Millisecond)) &&
+					!event.readAt.After(deadline.Add(-500*time.Millisecond)) {
 					eligible = append(eligible, event)
 				}
 			}
@@ -181,7 +184,7 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		replayed = e.resumePair(ctx, raw, ep, principals, sessions, checkpoints, markers, live, second)
 	}
 
-	var confirmed, indicators, incomplete []string
+	var confirmed, indicators, incomplete, laterShared []string
 	broadcast := false
 	for source, label := range []string{"A to B", "B to A"} {
 		if sourceReasons[source] != "" {
@@ -190,26 +193,47 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		}
 		if !first[source].matched {
 			if first[source].reason != "" {
-				incomplete = append(incomplete, first[source].reason)
+				incomplete = append(incomplete, "session "+[]string{"B", "A"}[source]+" "+first[source].reason)
 			}
 			continue
 		}
 		receiver := 1 - source
 		controlComplete := errors.Is(second[receiver].err, errSSEWindowComplete) &&
 			completeSSEControl(ctx, second[receiver].events, second[receiver].status, second[receiver].err)
-		result := replayed[source]
-		if result.matched && result.reason == "" && controlComplete &&
-			usableSSEStream(ctx, second[source].status, second[source].err) {
-			if result.private {
-				confirmed = append(confirmed, label)
-			} else {
-				broadcast = true
-			}
+		// Only the original matched data can explain away the first observation.
+		shared := make(map[string]bool)
+		for _, event := range second[receiver].events {
+			shared[event.data] = true
+		}
+		originalShared := len(first[source].matchedData) > 0
+		for data := range first[source].matchedData {
+			originalShared = originalShared && shared[data]
+		}
+		if originalShared {
+			broadcast = true
 			continue
+		}
+		result := replayed[source]
+		if result.matched && result.private && result.reason == "" && controlComplete &&
+			usableSSEStream(ctx, second[source].status, second[source].err) {
+			confirmed = append(confirmed, label)
+			continue
+		}
+		for _, event := range second[source].events {
+			if shared[event.data] && eventNamesSession(event.data, sessions[source].SessionID) {
+				laterShared = append(laterShared, label)
+				break
+			}
 		}
 		// Failure to confirm never erases a sequential replay observation.
 		indicators = append(indicators, label)
-		incomplete = append(incomplete, "sequential replay matched; concurrent capture or resume did not complete")
+		reason := "sequential replay matched; concurrent capture or resume did not establish private delivery"
+		if result.reason != "" {
+			reason = "session " + []string{"B", "A"}[source] + " " + result.reason
+		} else if first[source].reason != "" {
+			reason = "session " + []string{"B", "A"}[source] + " " + first[source].reason
+		}
+		incomplete = append(incomplete, reason)
 	}
 	if broadcast && len(confirmed) == 0 && len(indicators) == 0 {
 		incomplete = append(incomplete, "matching data also appeared on the concurrent receiving stream")
@@ -219,7 +243,11 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		findings = append(findings, e.replayFinding(ep, confirmed, true))
 	}
 	if len(indicators) > 0 {
-		findings = append(findings, e.replayFinding(ep, indicators, false))
+		finding := e.replayFinding(ep, indicators, false)
+		if len(laterShared) > 0 {
+			finding.Evidence += "\nlater events were also sent to the other session: " + strings.Join(laterShared, ", ")
+		}
+		findings = append(findings, finding)
 	}
 	return findings, true, strings.Join(incomplete, "; ")
 }
@@ -260,25 +288,31 @@ func completeSSEControl(ctx context.Context, events []sseEvent, status int, err 
 		(len(events) > 0 || errors.Is(err, errSSEWindowComplete))
 }
 
-// capturePair drains both streams independently. Only reads begun after both
-// valid SSE responses arrived can supply a confirmation checkpoint.
+// capturePair drains both streams and records when their headers arrived.
 func (e *SSEResumeReplayExecutor) capturePair(ctx context.Context, raw *http.Client, ep string,
-	principals [2]taskPrincipal, sessions [2]mcpSession) [2]sseSample {
+	principals [2]taskPrincipal, sessions [2]mcpSession) ([2]sseSample, time.Time, time.Time) {
 	window, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	var ready atomic.Int32
+	deadline, _ := window.Deadline()
 	var samples [2]sseSample
 	done := make(chan int, 2)
 	for i := range samples {
 		go func(i int) {
-			events, status, err := e.sseRead(ctx, window, raw, ep, principals[i], sessions[i], "", &ready)
-			samples[i] = sseSample{events: events, status: status, err: err}
+			samples[i].events, samples[i].status, samples[i].err = e.sseRead(ctx, window, raw, ep,
+				principals[i], sessions[i], "", &samples[i].readyAt, nil)
 			done <- i
 		}(i)
 	}
 	<-done
 	<-done
-	return samples
+	var readyAt time.Time
+	if !samples[0].readyAt.IsZero() && !samples[1].readyAt.IsZero() {
+		readyAt = samples[0].readyAt
+		if samples[1].readyAt.After(readyAt) {
+			readyAt = samples[1].readyAt
+		}
+	}
+	return samples, readyAt, deadline
 }
 
 // resumePair writes separate result slots and joins both readers before use.
@@ -307,8 +341,8 @@ func (e *SSEResumeReplayExecutor) resumePair(ctx context.Context, raw *http.Clie
 func (e *SSEResumeReplayExecutor) resumeAcross(ctx context.Context, raw *http.Client, ep string,
 	receiver taskPrincipal, session mcpSession, checkpointID string, markers map[string]string,
 	received []sseEvent, receiverLive bool) sseResumeResult {
-	events, status, err := e.sseCollect(ctx, raw, ep, receiver, session, checkpointID)
-	result := sseResumeResult{}
+	events, status, err := e.sseCollect(ctx, raw, ep, receiver, session, checkpointID, markers)
+	result := sseResumeResult{private: true, matchedData: make(map[string]bool)}
 	if status == http.StatusConflict || status == http.StatusNotFound && !receiverLive {
 		result.reason = "SSE resume did not establish a live, available receiving session"
 		return result
@@ -323,8 +357,9 @@ func (e *SSEResumeReplayExecutor) resumeAcross(ctx context.Context, raw *http.Cl
 	for _, event := range events {
 		if marker, ok := markers[event.id]; ok && marker == event.data {
 			result.matched = true
-			if !shared[event.data] {
-				result.private = true
+			result.matchedData[event.data] = true
+			if shared[event.data] {
+				result.private = false
 			}
 		}
 	}
@@ -432,14 +467,14 @@ func closeSSEResumeSession(ctx context.Context, client *attack.HTTPClient, sessi
 // sseCollect issues a GET for an SSE stream and returns the events read within
 // the window. It uses a raw client so it can read the per-event `id:` lines.
 func (e *SSEResumeReplayExecutor) sseCollect(ctx context.Context, client *http.Client, url string, principal taskPrincipal,
-	session mcpSession, lastEventID string) ([]sseEvent, int, error) {
+	session mcpSession, lastEventID string, markers map[string]string) ([]sseEvent, int, error) {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return e.sseRead(ctx, cctx, client, url, principal, session, lastEventID, nil)
+	return e.sseRead(ctx, cctx, client, url, principal, session, lastEventID, nil, markers)
 }
 
 func (e *SSEResumeReplayExecutor) sseRead(ctx, cctx context.Context, client *http.Client, url string,
-	principal taskPrincipal, session mcpSession, lastEventID string, ready *atomic.Int32) ([]sseEvent, int, error) {
+	principal taskPrincipal, session mcpSession, lastEventID string, readyAt *time.Time, markers map[string]string) ([]sseEvent, int, error) {
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err
@@ -467,14 +502,17 @@ func (e *SSEResumeReplayExecutor) sseRead(ctx, cctx context.Context, client *htt
 	if !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		return nil, resp.StatusCode, fmt.Errorf("unexpected SSE content type")
 	}
-	if ready != nil {
-		ready.Add(1)
+	if readyAt != nil {
+		*readyAt = time.Now()
 	}
 	limited := &io.LimitedReader{R: resp.Body, N: maxSSECollectBytes + 1}
 	rd := sse.NewReader(limited)
+	remaining := make(map[string]string, len(markers))
+	for id, data := range markers {
+		remaining[id] = data
+	}
 	var events []sseEvent
 	for {
-		established := ready != nil && ready.Load() == 2
 		ev, err := rd.Next()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -497,7 +535,14 @@ func (e *SSEResumeReplayExecutor) sseRead(ctx, cctx context.Context, client *htt
 		if len(events) == maxSSECollectEvents {
 			return events, resp.StatusCode, fmt.Errorf("SSE stream exceeded %d-event collection limit", maxSSECollectEvents)
 		}
-		events = append(events, sseEvent{id: ev.ID, data: ev.Data, ready: established})
+		events = append(events, sseEvent{id: ev.ID, data: ev.Data, readAt: time.Now()})
+		if data, ok := remaining[ev.ID]; ok && data == ev.Data {
+			delete(remaining, ev.ID)
+			// Every requested marker matched. Later read failures are irrelevant.
+			if len(remaining) == 0 {
+				return events, resp.StatusCode, nil
+			}
+		}
 	}
 	return events, resp.StatusCode, nil
 }

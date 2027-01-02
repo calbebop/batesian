@@ -23,6 +23,7 @@ func sseRuleCtx() attack.RuleContext {
 
 type sseLogEntry struct {
 	eid, sid, data string
+	deliverAt      time.Time
 }
 
 type resumeFixture struct {
@@ -45,6 +46,8 @@ type resumeFixture struct {
 	cancel         context.CancelFunc
 	streamSlot     chan struct{}
 	earlySent      chan struct{}
+	receiverReady  chan struct{}
+	badInitialized bool
 }
 
 func newResumeFixture(t *testing.T, mode string) (*httptest.Server, *resumeFixture) {
@@ -59,6 +62,7 @@ func newResumeFixture(t *testing.T, mode string) (*httptest.Server, *resumeFixtu
 		broadcastReads: make(map[string]int),
 		streamSlot:     make(chan struct{}, 1),
 		earlySent:      make(chan struct{}),
+		receiverReady:  make(chan struct{}),
 	}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
@@ -103,6 +107,13 @@ func (f *resumeFixture) serve(w http.ResponseWriter, r *http.Request) {
 		var req map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req["method"] != "initialize" {
+			if r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" {
+				f.mu.Lock()
+				f.badInitialized = true
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			switch f.mode {
 			case "notification-rpc-error":
 				w.Header().Set("Content-Type", "application/json")
@@ -164,7 +175,6 @@ func (f *resumeFixture) serve(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		f.mu.Lock()
 		f.active--
-		delete(f.subscribers, sid)
 		f.mu.Unlock()
 	}()
 
@@ -214,6 +224,10 @@ func (f *resumeFixture) makeEvents(sid string) []sseLogEntry {
 			event.data = "{\"notice\":\"contains sess-1 but is public\"}"
 		case "incidental":
 			event.data = "{\"notice\":\"sess-1\"}"
+		case "private-then-public", "private-then-public-resume-error":
+			if f.ordinary[sid] > 1 {
+				event.data = fmt.Sprintf("{\"sessionId\":%q,\"notice\":\"public-%d\"}", sid, f.sequence)
+			}
 		}
 		events = append(events, event)
 		f.log = append(f.log, event)
@@ -234,6 +248,15 @@ func (f *resumeFixture) writeEvent(w http.ResponseWriter, event sseLogEntry) {
 }
 
 func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, sid string, count int) {
+	if (f.mode == "a-empty-stream" && sid == "sess-1") ||
+		(f.mode == "b-empty-stream" && sid == "sess-2") {
+		w.Header().Set("Content-Type", "text/event-stream")
+		return
+	}
+	if f.mode == "b-own-denied-cross-vuln" && sid == "sess-2" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	if f.mode == "broadcast-on-connect" {
 		// This server sends public notices only to its current subscriber.
 		select {
@@ -264,6 +287,13 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 		}
 	}
 	if count > 1 {
+		if f.mode == "buffered-burst" && sid == "sess-2" {
+			select {
+			case <-f.earlySent:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if f.mode == "pre-ready-only" && sid == "sess-2" {
 			select {
 			case <-f.earlySent:
@@ -300,14 +330,76 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.(http.Flusher).Flush()
+	if count > 1 && (f.mode == "headers-before-subscription" || f.mode == "buffered-burst") {
+		if sid == "sess-2" {
+			// Headers can arrive before this receiver subscribes.
+			close(f.receiverReady)
+			select {
+			case <-f.earlySent:
+			case <-r.Context().Done():
+				return
+			}
+			delay, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+			<-delay.Done()
+			cancel()
+			f.mu.Lock()
+			f.subscribers[sid] = make(chan sseLogEntry, 256)
+			f.mu.Unlock()
+			defer func() {
+				f.mu.Lock()
+				delete(f.subscribers, sid)
+				f.mu.Unlock()
+			}()
+		} else {
+			if f.mode == "headers-before-subscription" {
+				select {
+				case <-f.receiverReady:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			f.mu.Lock()
+			var burst strings.Builder
+			for i := 0; i < 16; i++ {
+				for _, event := range f.makeEvents(sid) {
+					fmt.Fprintf(&burst, "id: %s\ndata: %s\n\n", event.eid, event.data)
+				}
+			}
+			f.mu.Unlock()
+			// One write leaves multiple events in the client's scanner buffer.
+			_, _ = fmt.Fprint(w, burst.String())
+			w.(http.Flusher).Flush()
+			close(f.earlySent)
+		}
+		<-r.Context().Done()
+		return
+	}
 	if count > 1 && f.mode == "quiet-controls" {
 		<-r.Context().Done()
 		return
 	}
-	broadcast := f.mode == "broadcast-concurrent" || f.mode == "broadcast-different-ids" || f.mode == "broadcast-mixed"
+	broadcast := f.mode == "broadcast-concurrent" || f.mode == "broadcast-different-ids" ||
+		f.mode == "broadcast-mixed" || f.mode == "broadcast-deadline" ||
+		strings.HasPrefix(f.mode, "private-then-public") || strings.HasPrefix(f.mode, "broadcast-original-")
+	differentIDs := f.mode == "broadcast-different-ids" || f.mode == "broadcast-original-different-ids"
+	if count > 1 && strings.HasPrefix(f.mode, "broadcast-original-") {
+		// Send the original data too, so it can explain the first replay match.
+		f.mu.Lock()
+		snapshot := append([]sseLogEntry(nil), f.log...)
+		f.mu.Unlock()
+		for _, event := range snapshot {
+			if differentIDs {
+				event.eid = "receiver-" + event.eid
+			}
+			f.writeEvent(w, event)
+		}
+	}
 	if count == 1 || !broadcast {
 		f.mu.Lock()
 		events := f.makeEvents(sid)
+		if count == 1 && strings.HasPrefix(f.mode, "resume-partial-") {
+			events = append(events, f.makeEvents(sid)...)
+		}
 		f.mu.Unlock()
 		for _, event := range events {
 			f.writeEvent(w, event)
@@ -318,7 +410,7 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 		<-r.Context().Done()
 		return
 	}
-	if count == 1 {
+	if count == 1 && f.mode != "steady-events" {
 		if f.open || f.mode == "single-worker" {
 			<-r.Context().Done()
 		}
@@ -341,24 +433,36 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 	f.mu.Lock()
 	f.subscribers[sid] = inbox
 	f.mu.Unlock()
-	ticker := time.NewTicker(200 * time.Millisecond)
+	defer func() {
+		f.mu.Lock()
+		delete(f.subscribers, sid)
+		f.mu.Unlock()
+	}()
+	interval := 200 * time.Millisecond
+	if f.mode == "broadcast-deadline" {
+		interval = 50 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	batches := 0
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case event := <-inbox:
+			if delay := time.Until(event.deliverAt); delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					return
+				}
+			}
 			f.writeEvent(w, event)
 			f.mu.Lock()
 			f.broadcastReads[sid]++
 			f.mu.Unlock()
 		case <-ticker.C:
-			// Leave time for both readers to drain the last broadcast.
-			if batches == 10 {
-				continue
-			}
-			batches++
 			f.mu.Lock()
 			if broadcast && len(f.subscribers) < 2 {
 				f.mu.Unlock()
@@ -368,7 +472,10 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 			if broadcast {
 				for receiver, channel := range f.subscribers {
 					for _, event := range fresh {
-						if f.mode == "broadcast-different-ids" && receiver != sid {
+						if f.mode == "broadcast-deadline" && receiver == "sess-2" {
+							event.deliverAt = time.Now().Add(50 * time.Millisecond)
+						}
+						if differentIDs && receiver != sid {
 							event.eid = "receiver-" + event.eid
 							f.log = append(f.log, event)
 						}
@@ -396,6 +503,11 @@ func (f *resumeFixture) ordinaryStream(w http.ResponseWriter, r *http.Request, s
 }
 
 func (f *resumeFixture) replay(w http.ResponseWriter, r *http.Request, sid, checkpoint string, count int) {
+	if count == 1 && (f.mode == "forward-resume-error" && sid == "sess-2" ||
+		f.mode == "reverse-resume-error" && sid == "sess-1") {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	switch f.mode {
 	case "resume-conflict":
 		w.WriteHeader(http.StatusConflict)
@@ -416,11 +528,12 @@ func (f *resumeFixture) replay(w http.ResponseWriter, r *http.Request, sid, chec
 		}
 		return
 	}
-	if count > 1 && (f.mode == "second-resume-error" || f.mode == "reverse-second-error" && sid == "sess-1") {
+	if count > 1 && (f.mode == "second-resume-error" || f.mode == "private-then-public-resume-error" ||
+		f.mode == "reverse-second-error" && sid == "sess-1") {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	if f.mode == "resume-broken" {
+	if f.mode == "resume-broken" || f.mode == "resume-partial-broken" {
 		w.Header().Set("Content-Length", "100000")
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -445,7 +558,15 @@ func (f *resumeFixture) replay(w http.ResponseWriter, r *http.Request, sid, chec
 	if start < 0 {
 		return
 	}
-	for _, event := range snapshot[start+1:] {
+	sourceEvents := 0
+	for i := start + 1; i < len(snapshot); i++ {
+		event := snapshot[i]
+		if strings.HasPrefix(f.mode, "resume-partial-") && event.sid == snapshot[start].sid {
+			sourceEvents++
+			if sourceEvents%2 == 0 {
+				continue
+			}
+		}
 		if (f.mode == "secure" || f.mode == "negative-controls-empty" ||
 			f.mode == "forward-only" && sid == "sess-1" ||
 			f.mode == "reverse-only" && sid == "sess-2") && event.sid != sid {
@@ -457,47 +578,65 @@ func (f *resumeFixture) replay(w http.ResponseWriter, r *http.Request, sid, chec
 		if f.mode == "mismatched-id" {
 			event.eid = "wrong-" + event.eid
 		}
-		f.writeEvent(w, event)
+		if f.mode == "single-stream" || f.mode == "single-worker" {
+			// Flush this small replay only after the handler releases its slot.
+			_, _ = fmt.Fprintf(w, "id: %s\ndata: %s\n\n", event.eid, event.data)
+		} else {
+			f.writeEvent(w, event)
+		}
 	}
 	switch f.mode {
-	case "resume-flood":
+	case "resume-flood", "resume-partial-flood":
 		for i := 0; i < 257; i++ {
 			f.writeEvent(w, sseLogEntry{eid: fmt.Sprintf("extra-%d", i), data: "{}"})
 		}
-	case "resume-oversize":
+	case "resume-oversize", "resume-partial-oversize":
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.Repeat("x", 5<<20))
 	}
-	if f.open || f.mode == "resume-timeout-after-match" {
+	if f.open || f.mode == "resume-timeout-after-match" || f.mode == "resume-partial-timeout" {
 		<-r.Context().Done()
 	}
 }
 
-// Slow scenarios share one parallel group. The longest path has six SSE windows.
-// Use -parallel 64 to run the whole SSE group within the same time budget.
+// Slow scenarios share one parallel group.
+// Use -parallel 64 to keep the whole SSE group under about twenty seconds.
 func TestResume_TwoPhase(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
+	type resumeCase struct {
 		mode       string
 		timeout    int
 		high       string
 		medium     string
 		incomplete bool
-	}{
+		reason     string
+		evidence   string
+	}
+	cases := []resumeCase{
 		{mode: "open-vulnerable", high: "AB"},
+		{mode: "open-steady-events", high: "AB"},
 		{mode: "open-secure"},
 		{mode: "open-resume-expired", timeout: 1},
 		{mode: "open-vulnerable", timeout: 1, medium: "AB", incomplete: true},
 		{mode: "resume-timeout-after-match", high: "AB"},
 		{mode: "vulnerable", high: "AB"},
 		{mode: "delete-refused", high: "AB"},
-		{mode: "broadcast-concurrent", incomplete: true},
-		{mode: "broadcast-different-ids", incomplete: true},
-		{mode: "broadcast-mixed", high: "AB"},
+		{mode: "broadcast-concurrent", medium: "AB", incomplete: true, evidence: "later events were also sent to the other session"},
+		{mode: "broadcast-different-ids", medium: "AB", incomplete: true, evidence: "later events were also sent to the other session"},
+		{mode: "broadcast-original-data", incomplete: true, reason: "matching data also appeared"},
+		{mode: "broadcast-original-different-ids", incomplete: true, reason: "matching data also appeared"},
+		{mode: "broadcast-mixed", medium: "AB", incomplete: true, evidence: "later events were also sent to the other session"},
+		{mode: "private-then-public", medium: "AB", incomplete: true, evidence: "later events were also sent to the other session"},
+		{mode: "private-then-public-resume-error", medium: "AB", incomplete: true, evidence: "later events were also sent to the other session"},
 		{mode: "broadcast-on-connect", medium: "AB", incomplete: true},
 		{mode: "single-stream", medium: "AB", incomplete: true},
 		{mode: "single-worker", medium: "AB", incomplete: true},
 		{mode: "single-session", medium: "A", incomplete: true},
-		{mode: "receiver-denied", incomplete: true},
+		{mode: "receiver-denied", incomplete: true, reason: "session B SSE stream"},
+		{mode: "a-empty-stream", medium: "B", incomplete: true, reason: "session A stream supplied no checkpoint"},
+		{mode: "b-empty-stream", medium: "A", incomplete: true, reason: "session B stream supplied no checkpoint"},
+		{mode: "b-own-denied-cross-vuln", medium: "A", incomplete: true, reason: "session B SSE stream"},
+		{mode: "forward-resume-error", high: "B", incomplete: true, reason: "session B SSE resume"},
+		{mode: "reverse-resume-error", high: "A", incomplete: true, reason: "session A SSE resume"},
 		{mode: "small-buffer", medium: "AB", incomplete: true},
 		{mode: "late-headers", medium: "AB", incomplete: true},
 		{mode: "pre-ready-only", high: "B", medium: "A", incomplete: true},
@@ -514,9 +653,13 @@ func TestResume_TwoPhase(t *testing.T) {
 		{mode: "cancel-confirmation", medium: "AB", incomplete: true},
 		{mode: "forward-only", high: "A"},
 		{mode: "reverse-only", high: "B"},
-		{mode: "resume-broken", medium: "AB", incomplete: true},
-		{mode: "resume-flood", medium: "AB", incomplete: true},
-		{mode: "resume-oversize", medium: "AB", incomplete: true},
+		{mode: "resume-broken", high: "AB"},
+		{mode: "resume-flood", high: "AB"},
+		{mode: "resume-oversize", high: "AB"},
+		{mode: "resume-partial-broken", medium: "AB", incomplete: true, reason: "session B SSE resume"},
+		{mode: "resume-partial-flood", medium: "AB", incomplete: true, reason: "session B SSE resume"},
+		{mode: "resume-partial-oversize", medium: "AB", incomplete: true, reason: "session B SSE resume"},
+		{mode: "resume-partial-timeout", high: "AB"},
 		{mode: "multiline", high: "AB"},
 		{mode: "secure"},
 		{mode: "negative-controls-empty"},
@@ -526,22 +669,27 @@ func TestResume_TwoPhase(t *testing.T) {
 		{mode: "resume-expired"},
 		{mode: "resume-refused"},
 		{mode: "resume-timeout"},
-		{mode: "resume-conflict", incomplete: true},
-		{mode: "resume-error", incomplete: true},
-		{mode: "resume-drop", incomplete: true},
+		{mode: "resume-conflict", incomplete: true, reason: "session B SSE resume"},
+		{mode: "resume-error", incomplete: true, reason: "session B SSE resume"},
+		{mode: "resume-drop", incomplete: true, reason: "session B SSE resume"},
 		{mode: "substring", incomplete: true},
 		{mode: "incidental", incomplete: true},
-		{mode: "empty-stream", incomplete: true},
-		{mode: "stream-error", incomplete: true},
-		{mode: "stream-unavailable", incomplete: true},
-		{mode: "stream-wrong-type", incomplete: true},
-		{mode: "receiver-error", high: "A", incomplete: true},
-		{mode: "notification-error", incomplete: true},
-		{mode: "notification-rpc-error", incomplete: true},
-		{mode: "second-init-error", incomplete: true},
-		{mode: "same-session", incomplete: true},
-		{mode: "no-session", incomplete: true},
+		{mode: "empty-stream", incomplete: true, reason: "no checkpoint"},
+		{mode: "stream-error", incomplete: true, reason: "session A SSE stream"},
+		{mode: "stream-unavailable", incomplete: true, reason: "no SSE stream"},
+		{mode: "stream-wrong-type", incomplete: true, reason: "session A SSE stream"},
+		{mode: "receiver-error", high: "A", incomplete: true, reason: "session B SSE stream"},
+		{mode: "notification-error", incomplete: true, reason: "initialized notification"},
+		{mode: "notification-rpc-error", incomplete: true, reason: "initialized notification"},
+		{mode: "second-init-error", incomplete: true, reason: "second distinct session"},
+		{mode: "same-session", incomplete: true, reason: "second distinct session"},
+		{mode: "no-session", incomplete: true, reason: "no session ID"},
 		{mode: "init-error-with-session", incomplete: true},
+	}
+	for range 3 {
+		for _, mode := range []string{"broadcast-deadline", "headers-before-subscription", "buffered-burst"} {
+			cases = append(cases, resumeCase{mode: mode, medium: "AB", incomplete: true})
+		}
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/timeout=%d", tc.mode, tc.timeout), func(t *testing.T) {
@@ -565,7 +713,13 @@ func TestResume_TwoPhase(t *testing.T) {
 			if errors.Is(err, attack.ErrInconclusive) != tc.incomplete || !tc.incomplete && err != nil {
 				t.Fatalf("findings=%+v err=%v, want incomplete=%t", findings, err, tc.incomplete)
 			}
+			if tc.reason != "" && (err == nil || !strings.Contains(err.Error(), tc.reason)) {
+				t.Errorf("incomplete reason = %v, want %q", err, tc.reason)
+			}
 			assertResumeFindings(t, findings, tc.high, tc.medium)
+			if tc.evidence != "" && !strings.Contains(fmt.Sprint(findings), tc.evidence) {
+				t.Errorf("missing evidence %q: %+v", tc.evidence, findings)
+			}
 			if strings.Contains(fmt.Sprintf("%+v", findings), "endpoint-query") {
 				t.Errorf("findings exposed endpoint query: %+v", findings)
 			}
@@ -577,6 +731,9 @@ func TestResume_TwoPhase(t *testing.T) {
 			}
 			fixture.mu.Lock()
 			defer fixture.mu.Unlock()
+			if fixture.badInitialized {
+				t.Error("notifications/initialized omitted the negotiated protocol version")
+			}
 			if fixture.requests > 14 {
 				t.Errorf("got %d requests, want at most 14", fixture.requests)
 			}
@@ -590,14 +747,30 @@ func TestResume_TwoPhase(t *testing.T) {
 			if tc.mode == "no-session" && len(fixture.closed) != 0 {
 				t.Errorf("deleted a session without an ID: %v", fixture.closed)
 			}
+			if tc.mode != "no-session" && tc.mode != "init-error-with-session" {
+				var wantClosed []string
+				for i := created; i > 0; i-- {
+					wantClosed = append(wantClosed, fmt.Sprintf("sess-%d:", i))
+				}
+				if !reflect.DeepEqual(fixture.closed, wantClosed) {
+					t.Errorf("closed sessions = %v, want %v", fixture.closed, wantClosed)
+				}
+			}
 			if fixture.sessions == 2 && tc.mode != "same-session" && tc.mode != "receiver-denied" {
-				assertResumeOrder(t, fixture.trace, tc.mode != "receiver-error" && tc.mode != "single-session")
+				both := tc.mode != "receiver-error" && tc.mode != "single-session" &&
+					tc.mode != "a-empty-stream" && tc.mode != "b-empty-stream" && tc.mode != "b-own-denied-cross-vuln"
+				assertResumeOrder(t, fixture.trace, both)
 			}
 			if tc.mode == "broadcast-concurrent" {
 				for _, sid := range []string{"sess-1", "sess-2"} {
 					if fixture.broadcastReads[sid] < 2 {
 						t.Errorf("concurrent broadcast did not reach %s", sid)
 					}
+				}
+			}
+			if tc.mode == "headers-before-subscription" || tc.mode == "buffered-burst" {
+				if fixture.resumes["sess-1"] != 1 || fixture.resumes["sess-2"] != 1 {
+					t.Errorf("early events supplied confirmation markers: %v", fixture.resumes)
 				}
 			}
 			if tc.mode == "single-stream" && fixture.maxActive != 1 {

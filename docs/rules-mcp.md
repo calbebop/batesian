@@ -1018,17 +1018,23 @@ with ErrInconclusive. The receiver was disconnected during the source capture.
 A public event sent at that time can look like private replay.
 
 Only a first-phase match starts confirmation. Both ordinary streams open
-concurrently and share a three-second deadline. Reads begun before both valid
-SSE responses arrive cannot supply confirmation events. Both readers drain
-independently. The rule then resumes each matched direction from its new source
-checkpoint. A **high confirmed** finding requires an exact replay match, a
-completed source and resume, and a receiving stream that stayed readable through
-the shared deadline without that data. A receiver that closes early cannot
-establish this absence, even if it sent other events.
+concurrently and share a three-second deadline. Each event gets a read timestamp.
+A source checkpoint or marker must arrive at least 500 ms after both valid SSE
+responses arrive and at least 500 ms before the deadline. Both readers drain
+independently. The receiver's whole window is used for comparison. The rule then
+resumes each matched direction from its new source checkpoint. A **high confirmed**
+finding requires an exact replay match, a completed source and resume, and a
+receiving stream that stayed readable through the shared deadline. Every counted
+marker returned by the resume must be absent from that receiving stream. A mix
+of shared and absent markers stays medium with ErrInconclusive. A receiver that
+closes early cannot establish absence, even if it sent other events.
 
-Matching data on the receiver's concurrent stream identifies a broadcast.
-That direction produces no finding. If nothing else settles the check, the
-result is ErrInconclusive. Private matches can still confirm another direction.
+Only the original matched data on the receiver's ordinary stream can explain
+away the first-phase observation. All of that data must appear there to discard
+the direction. If nothing else settles the check, the result is ErrInconclusive.
+Different, later broadcasts keep the medium indicator with ErrInconclusive.
+The evidence says that later events were also sent to the other session.
+Private matches can still confirm another direction.
 Refused concurrent streams, no new markers, late headers, short timeouts, and
 failed second-phase resumes keep the first-phase indicator. They never erase
 the original observation.
@@ -1036,16 +1042,19 @@ the original observation.
 Complete source events survive a trailing deadline error, including the HTTP
 client's timeout. Controls remain stricter. Parent cancellation, early client
 timeouts, broken reads, and byte or event limits leave a control unfinished.
-A full resume window counts as complete with or without a match. A completed
-negative resume does not require a separate control. A 404 is a refusal when
-the receiver's ordinary stream just worked; otherwise it is inconclusive.
+A resume also completes as soon as every marker has an exact ID and data match.
+Errors after that point do not matter. Otherwise a full resume window counts as
+complete with or without a match. A completed negative resume does not require
+a separate control. A 404 is a refusal when the receiver's ordinary stream just
+worked; otherwise it is inconclusive.
 A 409 stays inconclusive. An unfinished check without a match returns
 ErrInconclusive without a finding.
 
 The rule sends at most 14 requests to an endpoint, including setup and cleanup, or
 ten when the first phase has no match. Each stream is read for up to three seconds,
-4 MiB or 256 events. With the default timeout, one endpoint takes about a minute
-at most.
+4 MiB or 256 events. A server that keeps its streams open takes about 12 seconds
+when nothing matches. The stream reads take at most about 18 seconds. Open streams
+that replay every marker promptly normally need about nine seconds.
 
 Configured principal credentials and headers cover setup, streams, and cleanup.
 Reports omit raw payloads, session and event IDs, and URL credentials. Cleanup

@@ -19,12 +19,20 @@ info:
          ID and data match is a medium risk indicator with ErrInconclusive.
          The receiver was disconnected, so a public broadcast is still possible.
       3. Only after a match, open both ordinary streams concurrently. Count
-         source reads only after both valid SSE responses arrive. Resume matched
-         directions from their new source checkpoints.
+         source checkpoints and markers read at least 500 ms after both valid
+         SSE responses arrive and at least 500 ms before the shared deadline.
+         Compare against the receiver's whole window. Resume matched directions
+         from their new source checkpoints.
       4. Confirm at high only when the new source and resume complete and the
-         receiver stays readable through the shared window without the matched
-         data. If its own stream got that data, discard that broadcast direction.
-         Return ErrInconclusive if nothing else settles the check.
+         receiver stays readable through the shared window. Every counted marker
+         returned by the resume must be absent from the receiving stream. A mix
+         of shared and absent markers stays medium with ErrInconclusive.
+
+    Discard a direction only when the receiver's ordinary stream contains all
+    the original matched data. Different, later broadcasts keep the first-phase
+    indicator with ErrInconclusive. Evidence says that later events were also
+    sent to the other session. Return ErrInconclusive if no direction settles
+    the check.
 
     A failed second phase never erases the first match. Refused concurrent
     streams, no new markers, early closes, late headers, and read failures keep
@@ -32,14 +40,18 @@ info:
     including the client's timeout. Controls require the full shared window;
     cancellation, early client timeouts, broken reads, and limits are incomplete.
 
-    A full resume window with no match is a completed negative. Control problems
+    A resume completes as soon as every marker has an exact ID and data match.
+    Errors after that point do not matter. A full resume window with no match
+    is a completed negative. Control problems
     alone do not change that result. A 404 is a refusal if the receiver's ordinary
     stream just worked. Otherwise it is inconclusive. A 409 stays inconclusive.
     An unfinished check with no match returns ErrInconclusive without a finding.
 
     The rule sends at most 14 requests to an endpoint, including setup and
     cleanup. Each stream is read for up to three seconds, 4 MiB or 256 events.
-    With the default timeout, one endpoint takes about a minute at most.
+    A server that keeps its streams open takes about 12 seconds when nothing
+    matches. The stream reads take at most about 18 seconds. Open streams with
+    prompt exact resumes normally need about nine seconds.
 
     Configured credentials and headers cover setup, streams, and cleanup.
     Reports omit raw event data, IDs, and URL credentials. The rule attempts a
