@@ -288,7 +288,7 @@ func TestSessionAsCredential_ResultShape(t *testing.T) {
 	}{
 		{"session-authenticates:stripped-null", "credential-stripped call"},
 		{"session-authenticates:stripped-empty-result", "credential-stripped call"},
-		{"session-authenticates:stripped-empty-tools", "full credentialed listing"},
+		{"session-authenticates:stripped-empty-tools", "credentialed listing or first page"},
 		{"session-authenticates:nosession-auth-error", ""},
 		{"session-authenticates:neverissued-auth-error", ""},
 		{"open-init-session-auth:anonymous-null", "anonymous-session control"},
@@ -324,7 +324,7 @@ func TestSessionAsCredential_ResultShape(t *testing.T) {
 
 func assertSessionRisk(t *testing.T, findings []attack.Finding, err error, reason string) {
 	t.Helper()
-	if len(findings) == 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), reason) {
+	if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), reason) {
 		t.Fatalf("want risk and incomplete %s: findings=%+v err=%v", reason, findings, err)
 	}
 	for _, finding := range findings {
@@ -388,7 +388,7 @@ func TestSessionAsCredential_TransientControlsAreInconclusive(t *testing.T) {
 				srv := sessionCredServer(t, "session-authenticates:"+tc.control+"-"+shape)
 				defer srv.Close()
 				findings, err := runSessionCred(t, srv)
-				if tc.control == "neverissued" {
+				if tc.control == "neverissued" || shape == "temporary-error" {
 					assertSessionRisk(t, findings, err, tc.reason)
 				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
 					t.Fatalf("unfinished control without suspicious behavior: findings=%+v err=%v", findings, err)
@@ -748,6 +748,9 @@ func TestSessionAsCredential_MissingSessionRefusals(t *testing.T) {
 		for _, message := range []string{
 			"Mcp-Session-Id header is required",
 			"Missing session ID",
+			"Missing Mcp-Session-Id header",
+			"method \"tools/list\" is invalid during session initialization",
+			"Session ID required",
 			"A new session can only be created by an initialize request",
 		} {
 			t.Run(fmt.Sprintf("%d/%s", status, message), func(t *testing.T) {
@@ -854,8 +857,13 @@ func TestSessionRules_SDKRefusalControls(t *testing.T) {
 						t.Fatalf("SDK refusal must complete control: findings=%+v err=%v", findings, err)
 					}
 				} else if control == "nosession" {
-					if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
-						t.Fatalf("unrelated reply must stay incomplete: findings=%+v err=%v", findings, err)
+					switch tc.name {
+					case "other-id", "backend-error", "plain-backend", "plain-long", "html", "json-as-text":
+						assertSessionRisk(t, findings, err, "no-session no-credential control")
+					default:
+						if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+							t.Fatalf("failed check must stay incomplete: findings=%+v err=%v", findings, err)
+						}
 					}
 				} else {
 					assertSessionRisk(t, findings, err, reason)
@@ -960,14 +968,16 @@ func TestSessionAsCredential_ControlErrorBoundaries(t *testing.T) {
 				})
 				defer srv.Close()
 				findings, err := runSessionCred(t, srv)
-				if tc.bare && control == "nosession" {
+				if tc.bare && control == "nosession" || tc.name == "internal-session" {
 					if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
 						t.Fatalf("bare missing-header refusal: findings=%+v err=%v", findings, err)
 					}
 				} else if control == "neverissued" {
 					assertSessionRisk(t, findings, err, "never-issued session-id control")
+				} else if tc.name == "unrelated-400" {
+					assertSessionRisk(t, findings, err, "no-session no-credential control")
 				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
-					t.Fatalf("unrelated or transient error: findings=%+v err=%v", findings, err)
+					t.Fatalf("transient error: findings=%+v err=%v", findings, err)
 				}
 			})
 		}
@@ -975,7 +985,8 @@ func TestSessionAsCredential_ControlErrorBoundaries(t *testing.T) {
 }
 
 func TestSessionAsCredential_ListingComparison(t *testing.T) {
-	for _, shape := range []string{"same", "reordered", "empty", "disjoint", "public-only", "overlap", "paginated", "invalid-name"} {
+	for _, shape := range []string{"same", "reordered", "empty", "disjoint", "public-only", "overlap",
+		"paginated", "baseline-paginated", "both-paginated", "both-paginated-empty", "invalid-name"} {
 		t.Run(shape, func(t *testing.T) {
 			base := sessionCredServer(t, "session-authenticates")
 			defer base.Close()
@@ -985,6 +996,24 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 				}
 				names := []string{"private-tool-sentinel", "public-tool-sentinel"}
 				cursor := ""
+				params, _ := req["params"].(map[string]interface{})
+				if _, exists := params["cursor"]; exists {
+					t.Error("comparison must not request another page")
+				}
+				switch shape {
+				case "baseline-paginated":
+					if r.Header.Get("Authorization") != "" {
+						cursor = "baseline-cursor-sentinel"
+					}
+				case "both-paginated", "both-paginated-empty":
+					cursor = "baseline-cursor-sentinel"
+					if r.Header.Get("Authorization") == "" {
+						cursor = "stripped-cursor-sentinel"
+					}
+					if shape == "both-paginated-empty" {
+						names = nil
+					}
+				}
 				if r.Header.Get("Authorization") == "" {
 					switch shape {
 					case "reordered":
@@ -1015,18 +1044,18 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 			})
 			defer srv.Close()
 			findings, err := runSessionCred(t, srv)
-			if shape == "same" || shape == "reordered" {
+			if shape == "same" || shape == "reordered" || shape == "both-paginated" {
 				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
-					t.Fatalf("full listing must confirm: findings=%+v err=%v", findings, err)
+					t.Fatalf("matching listing or first page must confirm: findings=%+v err=%v", findings, err)
 				}
 			} else {
-				assertSessionRisk(t, findings, err, "full credentialed listing")
+				assertSessionRisk(t, findings, err, "credentialed listing or first page")
 			}
 			reported, marshalErr := json.Marshal(findings)
 			if marshalErr != nil {
 				t.Fatal(marshalErr)
 			}
-			for _, secret := range []string{"private-tool-sentinel", "public-tool-sentinel", "other-tool-sentinel", "private-cursor-sentinel", "operator-token", "sess-"} {
+			for _, secret := range []string{"private-tool-sentinel", "public-tool-sentinel", "other-tool-sentinel", "private-cursor-sentinel", "baseline-cursor-sentinel", "stripped-cursor-sentinel", "operator-token", "sess-"} {
 				if strings.Contains(string(reported)+fmt.Sprint(err), secret) {
 					t.Errorf("report exposed %q", secret)
 				}
@@ -1055,6 +1084,144 @@ func TestSessionAsCredential_DeniedReplayCompletesComparison(t *testing.T) {
 					t.Fatalf("denied replay must be clean: findings=%+v err=%v", findings, err)
 				}
 			})
+		}
+	}
+}
+
+func TestSessionAsCredential_NoSessionErrorKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   int
+		failed bool
+	}{
+		{"unknown-rpc", 200, -32000, false},
+		{"unknown-400", 400, -32000, false},
+		{"unknown-422", 422, -32000, false},
+		{"plain-400", 400, 0, false},
+		{"timeout", 408, -32000, true},
+		{"rate-limit", 429, -32000, true},
+		{"server-error", 503, -32000, true},
+		{"internal-error", 200, -32603, true},
+		{"wrong-id", 200, -32000, true},
+		{"null", 200, 0, true},
+		{"transport", 0, 0, true},
+	} {
+		for _, mode := range []string{"session-authenticates", "token-required"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				base := sessionCredServer(t, mode)
+				defer base.Close()
+				var controlCalls, replayCalls atomic.Int32
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					if req["method"] != "tools/list" || r.Header.Get("Authorization") != "" {
+						return false
+					}
+					sid := r.Header.Get("Mcp-Session-Id")
+					if sid != "" {
+						if strings.HasPrefix(sid, "batesian-never-issued-") {
+							controlCalls.Add(1)
+						} else {
+							replayCalls.Add(1)
+						}
+						return false
+					}
+					id := req["id"]
+					switch tc.name {
+					case "transport":
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+						} else {
+							_ = conn.Close()
+						}
+					case "plain-400":
+						http.Error(w, "Request cannot be processed", tc.status)
+					case "null":
+						_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": nil})
+					default:
+						if tc.name == "wrong-id" {
+							id = 99
+						}
+						writeSessionError(w, tc.status, tc.code, id, "temporary-control-failure-private")
+					}
+					return true
+				})
+				defer srv.Close()
+				findings, err := runSessionCred(t, srv)
+				if tc.failed {
+					if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
+						controlCalls.Load() != 0 || replayCalls.Load() != 0 {
+						t.Fatalf("failed check must stop without replay: findings=%+v err=%v controls=%d replays=%d",
+							findings, err, controlCalls.Load(), replayCalls.Load())
+					}
+					return
+				}
+				if controlCalls.Load() == 0 || replayCalls.Load() == 0 {
+					t.Fatal("unknown error must reach the other control and replay")
+				}
+				if mode == "session-authenticates" {
+					assertSessionRisk(t, findings, err, "no-session no-credential control")
+				} else if err != nil || len(findings) != 0 {
+					t.Fatalf("refused replay must be clean: findings=%+v err=%v", findings, err)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionAsCredential_OneComparisonIndicator(t *testing.T) {
+	stats := &sessionCredStats{}
+	srv := sessionCredServer(t, "session-authenticates:neverissued-empty-result", stats)
+	defer srv.Close()
+	findings, err := runSessionCred(t, srv)
+	assertSessionRisk(t, findings, err, "never-issued session-id control")
+	if stats.initializedAuthed.Load() < 2 {
+		t.Fatal("fixture must exercise more than one endpoint")
+	}
+}
+
+// This shared helper must keep the principal rule's origin/main behavior.
+func TestSessionPrincipal_RefusalCompatibility(t *testing.T) {
+	for _, message := range []string{"Server not initialized", "Invalid session", "Missing Mcp-Session-Id header"} {
+		for _, code := range []int{-32000, -32603} {
+			for _, id := range []int{2, 99} {
+				t.Run(fmt.Sprintf("%s/%d/%d", message, code, id), func(t *testing.T) {
+					var closed atomic.Int32
+					base := sessionPrincipalServer(t, "vulnerable", &closed)
+					defer base.Close()
+					ownerID := ""
+					srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+						if req["method"] != "tools/list" {
+							return false
+						}
+						sid := r.Header.Get("Mcp-Session-Id")
+						switch r.Header.Get("Authorization") {
+						case "Bearer token-a":
+							ownerID = sid
+						case "Bearer token-b":
+							if sid == ownerID {
+								writeSessionError(w, 200, code, id, message)
+								return true
+							}
+						}
+						return false
+					})
+					defer srv.Close()
+					findings, err := mcpattack.NewSessionPrincipalExecutor(attack.RuleContext{
+						ID: "mcp-session-principal-001",
+					}).Execute(context.Background(), srv.URL+"/mcp", sessionPrincipalOptions())
+					if len(findings) != 0 {
+						t.Fatalf("refusal must not produce a finding: %+v", findings)
+					}
+					if id == 2 && message != "Missing Mcp-Session-Id header" {
+						if err != nil {
+							t.Fatalf("existing principal refusal must stay clean: %v", err)
+						}
+					} else if !errors.Is(err, attack.ErrInconclusive) {
+						t.Fatalf("unrecognized or mismatched error must stay incomplete: %v", err)
+					}
+				})
+			}
 		}
 	}
 }

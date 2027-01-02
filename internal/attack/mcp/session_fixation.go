@@ -214,7 +214,7 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	}
 	if !resp.IsSuccess() || !initializeSucceeded(resp.Body) {
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || sessionRefusalResponse(resp, 1) {
+			resp.StatusCode == http.StatusForbidden || sessionRefusalResponse(resp, 1) || sessionPlainTextRefusal(resp) {
 			return session, accessRefused
 		}
 		return session, accessUndetermined
@@ -222,11 +222,15 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	return session, accessGranted
 }
 
+// Keep the principal rule's existing refusal semantics.
 func sessionRefusalError(body []byte) bool {
-	if code, ok := jsonRPCErrorCode(body); !ok || code == -32603 {
+	if _, ok := jsonRPCErrorCode(body); !ok {
 		return false
 	}
-	return sessionRefusalMessage(jsonRPCErrorMessage(body), false)
+	message := strings.ToLower(jsonRPCErrorMessage(body))
+	return strings.Contains(message, "invalid session") || strings.Contains(message, "unknown session") ||
+		strings.Contains(message, "unrecognized session") || strings.Contains(message, "session not found") ||
+		strings.Contains(message, "no valid session") || strings.Contains(message, "not initialized")
 }
 
 func sessionRefusalMessage(message string, allowServer bool) bool {
@@ -239,6 +243,8 @@ func sessionRefusalMessage(message string, allowServer bool) bool {
 		strings.Contains(message, "no valid session") || strings.Contains(message, "session not initialized") ||
 		strings.Contains(message, "session is not initialized") || strings.Contains(message, "missing session id") ||
 		strings.Contains(message, "mcp-session-id header is required") ||
+		strings.Contains(message, "missing mcp-session-id") || strings.Contains(message, "session id required") ||
+		strings.Contains(message, "is invalid during session initialization") ||
 		strings.Contains(message, "a new session can only be created by an initialize request")
 }
 
@@ -263,7 +269,7 @@ func sessionRefusalResponse(resp *attack.Response, expectedID int) bool {
 	return validRPCError(body)
 }
 
-// Plain text counts only for short session refusals in the controls.
+// Plain text counts only for short session refusals.
 func sessionPlainTextRefusal(resp *attack.Response) bool {
 	if !sessionResponseStatus(resp) || resp.StatusCode < 400 || len(resp.Body) > 512 {
 		return false

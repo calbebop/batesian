@@ -920,10 +920,11 @@ status alone leaves session acceptance unknown. Once that follow-up succeeds,
 401 or 403 rejects the never-initialized control with the same credential.
 HTTP 404 also rejects a session. A JSON-RPC session refusal must match the
 request ID or have a null, missing, or exact `server-error` ID. Other mismatched
-IDs do not count. The never-initialized control also accepts a plain text session
-refusal of at most 512 bytes on 4xx. HTTP 408, HTTP 429, HTTP 5xx, and JSON-RPC
-errors with code -32603 do not establish a session refusal. "Server not
-initialized" counts on 4xx. Unrelated backend errors do not count.
+IDs do not count. Initialize and the never-initialized control also accept a
+plain text session refusal of at most 512 bytes on 4xx. This includes HTTP 400
+"No valid session ID provided" at initialize. HTTP 408, HTTP 429, HTTP 5xx,
+and JSON-RPC errors with code -32603 do not establish a session refusal.
+"Server not initialized" counts on 4xx. Unrelated backend errors do not count.
 HTTP auth refusals and matching JSON-RPC auth errors complete a cross-principal
 denial. An unfinished borrow leaves the base fixation finding confirmed, but
 returns inconclusive for the borrow.
@@ -1227,31 +1228,36 @@ implementation metadata does not prevent that access check.
 
 A `tools/list` call counts as answered only when its matching result carries a
 `tools` array. A null result or `{}` leaves the check incomplete. An empty array
-is valid, but does not prove access to protected tools. Confirmation requires the
-same full listing with and without the credential. The rule compares tool names
-in memory, regardless of order, and never reports them. An empty stripped list
-after a non-empty baseline, a disjoint list, or a partial match yields a medium
-risk indicator and inconclusive. A listing with more pages or invalid names is
-also uncertain. These cases need manual review.
+is valid, but does not prove access to protected tools. The rule compares tool
+names in memory, regardless of order, and never reports them. Matching non-empty
+first pages count as the same listing when both have a next page. Cursor values
+are not compared, and no more pages are requested. Pagination on only one side,
+empty paginated pages, invalid names, or different tool names leave the
+comparison uncertain.
 
 The no-session control accepts a bare HTTP 400 or an explicit missing-session
-error. This includes a required Mcp-Session-Id header, a missing session ID, or
-a request that must initialize a new session first. An unrelated HTTP 400 error
-does not count. Both session controls accept HTTP 401, 403, and 404 even with
-an internal-error code in the body. Matching explicit auth errors count on 2xx
-and any 4xx except 408 and 429. JSON-RPC session errors may have a null, missing,
-or exact `server-error` ID. Other mismatched IDs do not count. Both session
-controls accept a plain text session refusal of at most 512 bytes on 4xx.
-"Server not initialized" counts on 4xx. HTTP 408, HTTP 429, HTTP 5xx, and unrelated
-backend errors leave the controls unfinished. An internal-error code alone does
-not establish a refusal.
+refusal. This includes "Missing Mcp-Session-Id header", "Session ID required",
+and the Go SDK's "is invalid during session initialization". Both session
+controls accept HTTP 401, 403, and 404. Matching auth errors also count.
+JSON-RPC session refusals may have a null, missing, or exact "server-error" ID.
+Both controls accept a short plain text session refusal on 4xx.
+"Server not initialized" counts on 4xx.
 
-If the credential-stripped listing works after the auth and no-session controls
-refuse access, but the never-issued-id control is unfinished, the rule returns a
-medium risk indicator and inconclusive. If the final replay is clearly refused,
-that unfinished control no longer matters and this endpoint is clean. Other
-unfinished checks return inconclusive without a finding. Indicators require
-manual verification.
+HTTP 401, 403, and 404 take precedence over code -32603 in both controls.
+Matching auth refusals, and matching session refusals on other 4xx except 408
+and 429, also take precedence. Otherwise, code -32603, a transport failure,
+HTTP 408, 429, or 5xx, or an unanswered request stops the no-session check with
+inconclusive and no finding. An unrecognized
+matching JSON-RPC error or other 4xx continues to the next control and replay.
+It does not count as a refusal. Unknown wording must not hide an accepted replay.
+A no-session tool listing still makes the endpoint clean.
+
+If replay returns a tool listing while either session control is uncertain, the
+rule reports a medium risk indicator and inconclusive. An uncertain listing
+comparison has the same result. The rule reports at most one such indicator per
+scan. A clearly refused replay makes these uncertain controls irrelevant and
+the endpoint clean. Other unfinished checks return inconclusive without a
+finding. Indicators require manual verification.
 
 If the real session expires during the comparison, the result is inconclusive
 rather than clean. Once a credentialed initialize succeeds, unfinished checks
@@ -1260,8 +1266,9 @@ finding. Observed findings are retained alongside the inconclusive result.
 Failed credentialed initialize attempts are discovery failures and may be
 superseded by a later endpoint result.
 
-A **confirmed** finding requires step 6 to return the same full listing as step 2
-and all controls to refuse access. Steps 5 and 6 differ only in the session ID.
+A **confirmed** finding requires step 6 to return the same listing or non-empty
+first page as step 2 and all controls to refuse access. Steps 5 and 6 differ only
+in the session ID.
 That comparison shows which ID allowed access. When step 3 produced an anonymous
 session, steps 3 and 6 form a second and stronger such pair: both ids were minted
 by this server, and the only difference is whether a credential was presented when

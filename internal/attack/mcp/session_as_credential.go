@@ -159,12 +159,15 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		// Step 4: control. No session, no credential. A server that answers this is
 		// open on the surface under test, so a later success cannot be attributed to
 		// the session id.
+		var controlIncomplete string
 		noSession := session
 		noSession.SessionID = ""
 		v, _ = e.toolsList(ctx, client, ep, noSession, nil, listSessionOrAuth)
 		switch v {
 		case accessGranted:
 			return nil, true
+		case accessUnknownError:
+			controlIncomplete = "the no-session no-credential control at %s returned an unrecognized error"
 		case accessUndetermined:
 			unfinished(
 				"the no-session no-credential control at %s returned neither a tool listing nor a "+
@@ -179,14 +182,15 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		bogus := "batesian-never-issued-" + vars.RandID
 		bogusSession := session
 		bogusSession.SessionID = bogus
-		var controlIncomplete string
 		v, _ = e.toolsList(ctx, client, ep, bogusSession, nil, listSessionOrAuth)
 		switch v {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
-			controlIncomplete = "the never-issued session-id control at %s returned neither a tool listing nor a refusal, " +
-				"so whether the server accepts any session id could not be established"
+			if controlIncomplete == "" {
+				controlIncomplete = "the never-issued session-id control at %s returned neither a tool listing nor a refusal, " +
+					"so whether the server accepts any session id could not be established"
+			}
 		}
 
 		// Step 6: the real session id, no credential.
@@ -206,13 +210,15 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		}
 
 		if controlIncomplete == "" && !sameToolListing(baseline, stripped) {
-			controlIncomplete = "the credential-stripped listing at %s did not establish access to the full credentialed listing"
+			controlIncomplete = "the credential-stripped listing at %s did not match the credentialed listing or first page"
 		}
 		if controlIncomplete != "" {
 			unfinished(controlIncomplete, ep)
-			partial = append(partial, incompleteSessionFinding(e.rule, ep,
-				"tools/list with the issued session and no credential returned a tool listing",
-				fmt.Sprintf(controlIncomplete, ep)))
+			if len(partial) == 0 {
+				partial = append(partial, incompleteSessionFinding(e.rule, ep,
+					"tools/list with the issued session and no credential returned a tool listing",
+					fmt.Sprintf(controlIncomplete, ep)))
+			}
 			return nil, false
 		}
 
@@ -322,6 +328,18 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 	if sessionAuthRefusal(resp, 2) || sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
 		return accessRefused, nil
 	}
+	// A matching session refusal on 4xx also takes precedence over an internal error.
+	if sessionResponseStatus(resp) && resp.StatusCode >= 400 && matchesRPCID(body, 2) &&
+		validRPCError(body) && sessionRefusalMessage(jsonRPCErrorMessage(resp.Body), true) {
+		return accessRefused, nil
+	}
+	// A failed no-session check must stop before replay.
+	if session.SessionID == "" {
+		code, _ := jsonRPCErrorCode(resp.Body)
+		if !sessionResponseStatus(resp) || code == -32603 {
+			return accessUndetermined, nil
+		}
+	}
 	// A bare 400 can reject the missing header. An unrelated error cannot.
 	if session.SessionID == "" && resp.StatusCode == http.StatusBadRequest &&
 		strings.TrimSpace(string(resp.Body)) == "" {
@@ -329,6 +347,11 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 	}
 	if resp.IsSuccess() && matchesRPCID(body, 2) && validRPCResult(body) && hasToolListing(body) {
 		return accessGranted, body
+	}
+	// An unknown error leaves the control uncertain, but still permits replay.
+	if session.SessionID == "" && (resp.StatusCode >= 400 && resp.StatusCode < 500 ||
+		matchesRPCID(body, 2) && validRPCError(body)) {
+		return accessUnknownError, nil
 	}
 	return accessUndetermined, nil
 }
@@ -363,7 +386,7 @@ func (e *SessionAsCredentialExecutor) finding(endpoint, anonSession string) atta
 				"tools/list with no session and no credential: refused\n"+
 				"tools/list with a never-issued session id and no credential: refused\n"+
 				"tools/list with the issued session id and NO credential: answered\n"+
-				"tool inventory comparison: same full listing (names omitted)",
+				"tool inventory comparison: same listing or non-empty first page (names omitted)",
 			endpoint, anonLine),
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,

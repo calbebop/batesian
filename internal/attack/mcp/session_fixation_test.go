@@ -722,3 +722,31 @@ func TestSessionFixation_CrossPrincipalAuthMustMatch(t *testing.T) {
 		t.Fatalf("mismatched auth error is not a completed denial: findings=%+v err=%v", findings, err)
 	}
 }
+
+func TestSessionFixation_PlainTextInitializeRefusal(t *testing.T) {
+	base := fixationServer(t, "fixable")
+	defer base.Close()
+	seededCalls := 0
+	srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+		if !strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "batesian-fixed-") || r.Method == http.MethodDelete {
+			return false
+		}
+		seededCalls++
+		if req["method"] != "initialize" {
+			t.Errorf("refused initialize must stop before %v", req["method"])
+		}
+		http.Error(w, "No valid session ID provided", http.StatusBadRequest)
+		return true
+	})
+	defer srv.Close()
+	bb := attack.NewBlackboard()
+	defer bb.Close()
+	findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+		ExecuteChained(context.Background(), srv.URL, testOpts(), bb)
+	if err != nil || len(findings) != 0 || seededCalls != 1 {
+		t.Fatalf("plain-text refusal must be clean: findings=%+v err=%v calls=%d", findings, err, seededCalls)
+	}
+	if _, ok := bb.First(attack.ArtifactSession); ok {
+		t.Fatal("refused session must not be published")
+	}
+}
