@@ -247,7 +247,7 @@ func (e *SessionSmuggleExecutor) evaluateAcceptance(ctx context.Context, client 
 					// and the role had been rewritten.
 					return nil, incomplete
 				case historyMarkerUnknown:
-					why = "the marker appeared with an unrecognized role or unmatched message ID"
+					why = "the marker's role could not be established from the history roles and message IDs"
 				case historyMarkerAbsent:
 					// historyLength is a maximum, so omission does not prove non-persistence.
 					why = "the returned history did not include the injected marker"
@@ -395,7 +395,7 @@ const (
 // classifyHistoryMarker determines how history stored the injected marker.
 func classifyHistoryMarker(history []interface{}, marker string) historyMarkerState {
 	state := historyMarkerAbsent
-	agentMessage := false
+	var agentMessage, userMessage, agentMarker, userMarker bool
 	for _, item := range history {
 		msg, ok := item.(map[string]interface{})
 		if !ok {
@@ -408,24 +408,24 @@ func classifyHistoryMarker(history []interface{}, marker string) historyMarkerSt
 		if err != nil || !strings.Contains(storedText(parts), marker) {
 			continue
 		}
+		state = historyMarkerUnknown
+		messageID, _ := msg["messageId"].(string)
 		switch {
 		case isUserRole(msg["role"]):
-			state = historyMarkerUser
+			userMarker = true
+			userMessage = userMessage || messageID == marker
 		case isAgentRole(msg["role"]):
-			messageID, _ := msg["messageId"].(string)
-			if messageID == marker {
-				agentMessage = true
-			} else if state == historyMarkerAbsent {
-				state = historyMarkerUnknown
-			}
-		default:
-			if state != historyMarkerUser {
-				state = historyMarkerUnknown
-			}
+			agentMarker = true
+			agentMessage = agentMessage || messageID == marker
 		}
 	}
-	if state != historyMarkerUser && agentMessage {
+	switch {
+	case agentMessage && userMessage:
+		return historyMarkerUnknown
+	case agentMessage:
 		return historyMarkerAgent
+	case userMessage, userMarker && !agentMarker:
+		return historyMarkerUser
 	}
 	return state
 }

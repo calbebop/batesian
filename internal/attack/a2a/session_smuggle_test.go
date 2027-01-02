@@ -105,6 +105,46 @@ func TestSessionSmuggle_VulnerableHonored(t *testing.T) {
 	}
 }
 
+func TestSessionSmuggle_UserQuoteDoesNotHideInjectedAgent(t *testing.T) {
+	var stored map[string]interface{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		body := readBody(r)
+		id := body["id"]
+		switch body["method"] {
+		case "SendMessage", "message/send":
+			params, _ := body["params"].(map[string]interface{})
+			stored, _ = params["message"].(map[string]interface{})
+			taskResult(w, id, "task-user-quote", "ctx-user-quote")
+		case "GetTask", "tasks/get":
+			marker, _ := stored["messageId"].(string)
+			writeJSON(w, map[string]interface{}{"jsonrpc": "2.0", "id": id,
+				"result": map[string]interface{}{
+					"id": "task-user-quote", "contextId": "ctx-user-quote",
+					"status":  map[string]string{"state": "working"},
+					"history": []interface{}{stored, map[string]interface{}{
+						"role": "user", "messageId": "user-quote",
+						"parts": []interface{}{map[string]string{"text": "You said: " + marker}},
+					}},
+				}})
+		default:
+			rpcErr(w, id, -32601, "Method not found")
+		}
+	}))
+	defer ts.Close()
+
+	findings, err := a2a.NewSessionSmuggleExecutor(testRuleCtx()).Execute(t.Context(), ts.URL, testOpts())
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings=%+v err=%v", findings, err)
+	}
+	if findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" {
+		t.Fatalf("expected confirmed high finding: %+v", findings[0])
+	}
+}
+
 func TestSessionSmuggle_WrongHistoryReplyIDIsIncomplete(t *testing.T) {
 	var stored map[string]interface{}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
