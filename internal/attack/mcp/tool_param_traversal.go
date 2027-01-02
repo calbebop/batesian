@@ -341,9 +341,11 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 		return nil, "baseline returned " + reason, requestRejected
 	}
 	baselinePath, baselineLookup, baselineDiagnostic := leakedPath(baselineText, canary, baselineError)
-	if !resolvedAbsolute(baselinePath) || hasTraversalRefusal(baselineDiagnostic, baselineDiagnostic, baselineLookup) {
+	baselineRefused, baselineAmbiguous := hasTraversalRefusal(baselineDiagnostic, baselineDiagnostic, baselineLookup)
+	if !resolvedAbsolute(baselinePath) || baselineRefused {
 		return nil, "baseline did not disclose a resolved absolute path", true
 	}
+	baselineLookup = baselineLookup && !baselineAmbiguous
 
 	nextID := 11
 	var unresolved []string
@@ -363,9 +365,11 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 		}
 
 		path, lookup, diagnostic := leakedPath(text, canary, isError)
-		if hasTraversalRefusal(diagnostic, baselineDiagnostic, lookup) {
+		refused, ambiguous := hasTraversalRefusal(diagnostic, baselineDiagnostic, lookup)
+		if refused {
 			continue
 		}
+		lookup = lookup && !ambiguous
 		if !resolvedAbsolute(path) {
 			// Either nothing was disclosed, or the server merely echoed the
 			// caller's input back with its dot-dot segments intact. An echo is
@@ -414,23 +418,29 @@ func resolvedAbsolute(p string) bool {
 // remain observations, even when their wording does not establish a lookup.
 var failedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|not exist|doesn't exist|not found|cannot be found|not be found|is not a (file|directory)|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
-// Definite missing-file errors can share boilerplate refusal text with the control.
+// Definite missing-file errors can share generic wrappers with the control.
 var definiteFailedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
 // OS permission errors alone are not containment.
-var traversalRefusal = regexp.MustCompile(`(?i)\b(outside (of )?(the )?(allowed|permitted|sandbox|root|workspace|base|project)|not (in|within) (the )?(allowed|permitted|workspace|base|project)|(not found|not exist|doesn't exist) in (the )?(allowed|permitted|sandbox|root|workspace|base|project)|access denied by path validation|request refused|rejected|not allowed|not permitted|isn't permitted|escapes (the )?(sandbox|root|allowed)|must be within|(path )?traversal (detected|blocked))\b`)
+var traversalRefusal = regexp.MustCompile(`(?i)\b(outside (of )?(the )?(allowed|permitted|sandbox|root|workspace|base|project)|not (in|within) (the )?(allowed|permitted|workspace|base|project)|(not found|not exist|doesn't exist|be found|is not a (file|directory)) in ((the|any) )?(allowed|permitted|sandbox|root|workspace|base|project)|path validation|request refused|rejected|not allowed|not permitted|isn't permitted|escapes (the )?(sandbox|root|allowed)|must be within|(path )?traversal (detected|blocked))\b`)
 
-func hasTraversalRefusal(diagnostic, baselineDiagnostic string, lookup bool) bool {
+// hasTraversalRefusal reports a refusal or ambiguous shared containment wording.
+func hasTraversalRefusal(diagnostic, baselineDiagnostic string, lookup bool) (refused, ambiguous bool) {
 	diagnostic = strings.ReplaceAll(strings.ToLower(diagnostic), "operation not permitted", "")
 	baselineDiagnostic = strings.ToLower(baselineDiagnostic)
 	for _, refusal := range traversalRefusal.FindAllString(diagnostic, -1) {
-		// Shared boilerplate cannot override a definite missing-file error.
 		if lookup && definiteFailedLookup.MatchString(diagnostic) && strings.Contains(baselineDiagnostic, refusal) {
+			switch refusal {
+			case "request refused", "rejected", "not allowed", "not permitted", "isn't permitted":
+				// Shared generic wrappers do not rule out a lookup.
+			default:
+				ambiguous = true
+			}
 			continue
 		}
-		return true
+		return true, false
 	}
-	return false
+	return false, ambiguous
 }
 
 // leakedPath returns a correlated path, lookup evidence, and message diagnostics.
@@ -464,9 +474,14 @@ func leakedPath(text, canary string, isError bool) (string, bool, string) {
 			trimmed = trimmed[:end+i]
 		}
 		diagnostic := strings.ReplaceAll(line, trimmed, "")
-		// NoSuchFileException can return only a path. A successful echo cannot prove a lookup.
-		lookup := lookupFailed || failedLookup.MatchString(diagnostic) || (isError && strings.TrimSpace(line) == trimmed)
-		return trimmed, lookup, strings.ReplaceAll(text, trimmed, "")
+		messageDiagnostic := strings.ReplaceAll(text, trimmed, "")
+		// Use other lines only when they name no other path.
+		if !strings.ContainsAny(messageDiagnostic, `/\`) {
+			diagnostic = messageDiagnostic
+		}
+		// A bare path proves a lookup only when it is the whole error reply.
+		lookup := lookupFailed || failedLookup.MatchString(diagnostic) || (isError && strings.TrimSpace(text) == trimmed)
+		return trimmed, lookup, messageDiagnostic
 	}
 	return "", false, text
 }

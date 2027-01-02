@@ -35,6 +35,7 @@ type traversalServer struct {
 	call   func(name string, args map[string]interface{}) (resultText string, isError bool, errMessage string)
 	reject func(name string, args map[string]interface{}) bool
 	reply  func(http.ResponseWriter, json.RawMessage, map[string]interface{})
+	split  bool
 }
 
 func (s *traversalServer) handler() http.HandlerFunc {
@@ -87,10 +88,18 @@ func (s *traversalServer) handler() http.HandlerFunc {
 				})
 				return
 			}
+			parts := []string{text}
+			if s.split {
+				parts = strings.Split(text, "\n")
+			}
+			content := make([]map[string]interface{}, 0, len(parts))
+			for _, part := range parts {
+				content = append(content, map[string]interface{}{"type": "text", "text": part})
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"jsonrpc": "2.0", "id": body.ID,
 				"result": map[string]interface{}{
-					"content": []map[string]interface{}{{"type": "text", "text": text}},
+					"content": content,
 					"isError": isErr,
 				},
 			})
@@ -249,6 +258,13 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 		{"outside", "<PATH> is outside the allowed directory", "", "", false, 0},
 		{"not in allowed directory", "<PATH> is not in the allowed directory", "", "", false, 0},
 		{"denied", "<PATH>: access denied", "", "", true, 1},
+		{"access denied before path", "Access denied\n<PATH>", "", "", true, 1},
+		{"access denied after path", "<PATH>\nAccess denied", "", "", true, 1},
+		{"permission denied before path", "Permission denied\n<PATH>", "", "", true, 1},
+		{"permission denied after path", "<PATH>\nPermission denied", "", "", true, 1},
+		{"invalid path before path", "Invalid path\n<PATH>", "", "", true, 1},
+		{"invalid path after path", "<PATH>\nInvalid path", "", "", true, 1},
+		{"unfamiliar diagnostic after path", "<PATH>\nCould not be read", "", "", true, 1},
 		{"operation not permitted", "<PATH>: Operation not permitted", "", "", true, 1},
 		{"outside of allowed", "<PATH> is outside of the allowed directory or does not exist", "", "", false, 0},
 		{"outside workspace", "<PATH> is outside the workspace or does not exist", "", "", false, 0},
@@ -256,11 +272,26 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 		{"outside project", "<PATH> is outside the project or does not exist", "", "", false, 0},
 		{"missing in allowed", "<PATH> does not exist in the allowed directories", "", "", false, 0},
 		{"not found in workspace", "<PATH> was not found in the workspace", "", "", false, 0},
+		{"could not be found in allowed directories", "<PATH> could not be found in the allowed directories", "", "", false, 0},
+		{"cannot be found in workspace", "<PATH> cannot be found in the workspace", "", "", false, 0},
+		{"not a file in allowed directory", "<PATH> is not a file in the allowed directory", "", "", false, 0},
+		{"not a directory in allowed directory", "<PATH> is not a directory in the allowed directory", "", "", false, 0},
+		{"not found in any allowed directory", "<PATH> not found in any allowed directory", "", "", false, 0},
+		{"cannot be found in any workspace", "<PATH> cannot be found in any workspace", "", "", false, 0},
+		{"not a file in any allowed directory", "<PATH> is not a file in any allowed directory", "", "", false, 0},
+		{"not a directory in any workspace", "<PATH> is not a directory in any workspace", "", "", false, 0},
 		{"traversal detected", "<PATH>: path traversal detected", "", "", false, 0},
 		{"traversal blocked", "<PATH>: traversal blocked", "", "", false, 0},
 		{"refusal before path", "Access denied: outside the allowed directory\n<PATH>", "", "", false, 0},
 		{"refusal after missing path", "<PATH> does not exist\nAccess denied: outside the allowed directory", "", "", false, 0},
 		{"shared rejected wrapper", "Request rejected: " + leakTemplate, "Request rejected: " + leakTemplate, "", false, 1},
+		{"shared outside or missing", "no such file or directory: '<PATH>'; path is outside the allowed directory or does not exist", "no such file or directory: '<PATH>'; path is outside the allowed directory or does not exist", "", true, 1},
+		{"shared traversal blocked", leakTemplate + "; traversal blocked", leakTemplate + "; traversal blocked", "", true, 1},
+		{"shared path validation", leakTemplate + "; access denied by path validation", leakTemplate + "; access denied by path validation", "", true, 1},
+		{"shared rejection by path validation", leakTemplate + "; rejected by path validation", leakTemplate + "; rejected by path validation", "", true, 1},
+		{"shared containment before path", "Outside the allowed directory\n<PATH>\nENOENT", "Outside the allowed directory\n<PATH>\nENOENT", "", true, 1},
+		{"shared containment after path", "<PATH>\nENOENT\nTraversal blocked", "<PATH>\nENOENT\nTraversal blocked", "", true, 1},
+		{"shared containment and generic wrapper", "Request rejected: " + leakTemplate + "; outside the allowed directory", "Request rejected: " + leakTemplate + "; outside the allowed directory", "", true, 1},
 		{"unshared rejected wrapper", "Request rejected: " + leakTemplate, "", "", false, 0},
 		{"shared wrapper without missing error", "Request rejected\n<PATH>", "Request rejected: " + leakTemplate, "", false, 0},
 		{"shared refusal hint", leakTemplate + ". Access outside /srv/notes is not allowed.", leakTemplate + ". Access outside /srv/notes is not allowed.", "", false, 1},
@@ -278,6 +309,15 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 		{"unrelated lookup", "Rejected <PATH>; no such file or directory: /etc/tool-policy.json", "", "", false, 0},
 		{"unrelated lookup without refusal", "<PATH>; no such file or directory: /etc/tool-policy.json", "", "", false, 0},
 		{"failed lookup", "<PATH> does not exist", "", "", false, 1},
+		{"missing wording after path", "<PATH>:\n  does not exist", "", "", false, 1},
+		{"missing wording before path", "does not exist\n<PATH>", "", "", false, 1},
+		{"missing wording after bare path", "<PATH>\nENOENT", "", "", false, 1},
+		{"split lookup baseline and payloads", "<PATH>:\n  does not exist", "<PATH>:\n  does not exist", "", false, 1},
+		{"split lookup for repeated path", "<PATH>:\n<PATH>\ndoes not exist", "", "", false, 1},
+		{"split lookup for other POSIX path", "<PATH>:\n/etc/tool-policy.json does not exist", "", "", true, 1},
+		{"split lookup for other Windows path", "<PATH>:\nC:\\policy.json does not exist", "", "", true, 1},
+		{"split lookup for other relative path", "<PATH>:\nconfig/policy.json does not exist", "", "", true, 1},
+		{"bare path with unrelated lookup", "<PATH>\nno such file or directory: /etc/tool-policy.json", "", "", true, 1},
 		{"failed lookup with allowed root", "<PATH> does not exist\nAllowed root: /srv/outside", "", "", false, 1},
 		{"failed lookup with same-line root", "<PATH> does not exist (allowed root: /srv/notes)", "", "", false, 1},
 		{"ENOENT", leakTemplate, "", "", false, 1},
@@ -286,12 +326,13 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 		{"refused baseline", "<PATH> is outside the allowed directory", "<PATH> is outside the allowed directory", "", true, 0},
 		{"bare path baseline and payloads", "<PATH>", "<PATH>", "", false, 1},
 	} {
-		for _, response := range []string{"isError", "JSON-RPC error"} {
+		for _, response := range []string{"isError", "JSON-RPC error", "split content"} {
 			t.Run(tc.name+"/"+response, func(t *testing.T) {
 				var calls atomic.Int32
 				srv := &traversalServer{
 					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
 					tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+					split: response == "split content",
 					call: func(_ string, args map[string]interface{}) (string, bool, string) {
 						calls.Add(1)
 						input, _ := args["path"].(string)

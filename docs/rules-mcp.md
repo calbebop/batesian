@@ -1352,16 +1352,19 @@ It does not support every Python, Go, or Node error format.
 
 Refusal checks cover the whole message, including separate text content items.
 They recognize outside-directory wording, missing files "in" allowed directories
-or workspaces, and traversal detected or blocked. A refusal takes precedence
-unless a definite missing-file error shares the same refusal wording with the
-baseline. Mentioning an allowed root alone is not a refusal. OS errors such as
+or workspaces, and traversal detected or blocked. A refusal takes precedence.
+A definite missing-file error can override a shared generic wrapper such as
+"request rejected". Shared explicit containment wording leaves the lookup uncertain.
+Mentioning an allowed root alone is not a refusal. OS errors such as
 "Access denied", "Permission denied", and "Operation not permitted" alone do
-not show containment. Bare resolved paths count as lookup evidence only in
-error replies. Successful path-only replies remain uncertain. Trailing
-diagnostics are excluded from path comparisons.
+not show containment. A bare resolved path counts as lookup evidence only when
+it is the whole error reply. Missing-file wording on another line counts only
+when no other path is named. Successful path-only replies remain uncertain.
+Trailing diagnostics are excluded from path comparisons.
 
 An outside path with uncertain lookup evidence produces a medium risk indicator
-and `ErrInconclusive`. This includes an unclear baseline lookup. Observations
+and `ErrInconclusive`. This includes an unclear baseline lookup or shared
+containment wording with a definite missing-file error. Observations
 survive later probe failures. An incomplete check alone produces no finding.
 A clearly contained path with unfamiliar wording adds no uncertainty, but an
 unclear baseline still leaves the check incomplete. Findings omit returned
