@@ -15,10 +15,11 @@ info:
     The check needs two distinct, server-minted sessions and session-specific
     evidence:
 
-      1. Initialize two sessions with distinct server-issued IDs and read each
-         session's own SSE stream.
+      1. Initialize two sessions with distinct server-issued IDs and read both
+         of their SSE streams at the same time.
       2. For each stream, capture an id-bearing checkpoint and a later event whose
-         session field equals the source's server-issued session ID.
+         session field equals the source's server-issued session ID. Skip
+         events the other session also got on its own stream: those are broadcasts.
       3. Resume from each source checkpoint as the other session. A confirmed
          finding requires the same later event ID and data in the receiving
          stream. Shared broadcasts do not establish a cross-session leak.

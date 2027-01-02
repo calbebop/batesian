@@ -1009,11 +1009,13 @@ unfinished listing is not graded as clean.
 
 The legacy Streamable HTTP transport allows SSE resumption with `Last-Event-ID`
 and forbids replay from another stream. The rule opens two distinct server-minted
-sessions and reads each session's own SSE stream. When a stream supplies a
-checkpoint and a later session-labeled event, the other session attempts to
-resume from that checkpoint. A **confirmed** finding requires the later event's
-ID and data to match on the receiving stream. A shared broadcast without
-session-specific evidence is inconclusive. A negative result requires the
+sessions and reads both of their SSE streams at the same time. When a stream
+supplies a checkpoint and a later session-labeled event, the other session
+attempts to resume from that checkpoint. A **confirmed** finding requires the
+later event's ID and data to match on the receiving stream. Events that the
+receiving session already got on its own stream are broadcasts and don't count.
+If only broadcasts are left, or the receiving stream fails, the result is
+inconclusive. A negative result requires the
 receiving session's own stream to work; an unavailable stream or timed-out
 resume is **not tested**. A finding in one direction survives an incomplete
 check in the other.

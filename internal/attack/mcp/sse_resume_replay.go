@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -98,22 +99,35 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 		return nil, true, "the server issued no session ID for the replay comparison"
 	}
 
-	aEvents, aStatus, aErr := e.sseCollect(ctx, raw, ep, principalA, sessionA, "", 3*time.Second)
-	aCheckpoint, aMarkers, aSourceReason := sseSource(ctx, aEvents, aStatus, aErr, sessionA.SessionID, "A")
-
 	sessionB, ok, _, setupReason := e.initialize(ctx, client, ep, principalB)
 	if sessionB.SessionID != sessionA.SessionID {
 		defer closeSSEResumeSession(ctx, client, sessionB, principalB)
 	}
 	if setupReason != "" {
-		return nil, true, strings.Join(appendReason(aSourceReason, "session B "+setupReason), "; ")
+		return nil, true, "session B " + setupReason
 	}
 	if !ok || sessionB.SessionID == "" || sessionB.SessionID == sessionA.SessionID {
-		return nil, true, strings.Join(appendReason(aSourceReason, "a second distinct session was not established"), "; ")
+		return nil, true, "a second distinct session was not established"
 	}
 
-	bEvents, bStatus, bErr := e.sseCollect(ctx, raw, ep, principalB, sessionB, "", 3*time.Second)
+	// Read both streams at once, so an event sent to every session shows up on both.
+	var aEvents, bEvents []sseEvent
+	var aStatus, bStatus int
+	var aErr, bErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		aEvents, aStatus, aErr = e.sseCollect(ctx, raw, ep, principalA, sessionA, "", 3*time.Second)
+	})
+	bEvents, bStatus, bErr = e.sseCollect(ctx, raw, ep, principalB, sessionB, "", 3*time.Second)
+	wg.Wait()
+	aCheckpoint, aMarkers, aSourceReason := sseSource(ctx, aEvents, aStatus, aErr, sessionA.SessionID, "A")
 	bCheckpoint, bMarkers, bSourceReason := sseSource(ctx, bEvents, bStatus, bErr, sessionB.SessionID, "B")
+	if aSourceReason == "" {
+		aSourceReason = dropSharedMarkers(ctx, aMarkers, bEvents, bStatus, bErr, "A", "B")
+	}
+	if bSourceReason == "" {
+		bSourceReason = dropSharedMarkers(ctx, bMarkers, aEvents, aStatus, aErr, "B", "A")
+	}
 
 	var directions []string
 	var incomplete []string
@@ -140,13 +154,6 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 	return nil, true, strings.Join(incomplete, "; ")
 }
 
-func appendReason(first, second string) []string {
-	if first == "" {
-		return []string{second}
-	}
-	return []string{first, second}
-}
-
 func sseSource(ctx context.Context, events []sseEvent, status int, err error, sessionID, label string) (string, map[string]string, string) {
 	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed ||
 		status == http.StatusNotAcceptable || status == http.StatusNotImplemented {
@@ -162,6 +169,33 @@ func sseSource(ctx context.Context, events []sseEvent, status int, err error, se
 	return checkpoint, markers, ""
 }
 
+// dropSharedMarkers removes events that the receiving session also got on its own
+// stream, since replaying those shows nothing about session scoping. It returns a
+// reason when no marker is left or the receiving stream could not be read. A
+// receiving stream refused with a 4xx delivered nothing, so every marker stays. HTTP
+// 409 is the exception: it can mean the two streams got in each other's way.
+func dropSharedMarkers(ctx context.Context, markers map[string]string, received []sseEvent, status int, err error, source, receiver string) string {
+	if !usableSSEStream(ctx, status, err) && (!refusedSSEStream(status) || status == http.StatusConflict) {
+		return "session " + receiver + " SSE stream could not be read, so session " + source + " events could not be checked for broadcasts"
+	}
+	for _, event := range received {
+		for id, data := range markers {
+			if data == event.data {
+				delete(markers, id)
+			}
+		}
+	}
+	if len(markers) == 0 {
+		return "every session-labeled event from session " + source + " was also sent to session " + receiver
+	}
+	return ""
+}
+
+func refusedSSEStream(status int) bool {
+	return status == http.StatusNotImplemented || (status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests)
+}
+
 func usableSSEStream(ctx context.Context, status int, err error) bool {
 	return ctx.Err() == nil && status >= 200 && status < 300 &&
 		(err == nil || errors.Is(err, context.DeadlineExceeded))
@@ -170,8 +204,7 @@ func usableSSEStream(ctx context.Context, status int, err error) bool {
 func (e *SSEResumeReplayExecutor) resumeAcross(ctx context.Context, raw *http.Client, ep string,
 	receiver taskPrincipal, session mcpSession, checkpointID string, markers map[string]string) (bool, string) {
 	events, status, err := e.sseCollect(ctx, raw, ep, receiver, session, checkpointID, 3*time.Second)
-	if status == http.StatusNotImplemented || (status >= 400 && status < 500 &&
-		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests) {
+	if refusedSSEStream(status) {
 		return false, ""
 	}
 	if !usableSSEStream(ctx, status, err) {
