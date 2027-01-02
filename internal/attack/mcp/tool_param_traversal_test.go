@@ -237,6 +237,87 @@ func TestTraversal_VulnerableFires(t *testing.T) {
 	}
 }
 
+func TestTraversal_PathResponseEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		message      string
+		directory    string
+		inconclusive bool
+		wantFindings int
+	}{
+		{"outside", "<PATH> is outside the allowed directory", "", false, 0},
+		{"not in allowed directory", "<PATH> is not in the allowed directory", "", false, 0},
+		{"denied", "<PATH>: access denied", "", false, 0},
+		{"refused", "<PATH>: request refused", "", false, 0},
+		{"rejected", "<PATH> was rejected by path validation", "", false, 0},
+		{"not allowed", "<PATH> is not allowed", "", false, 0},
+		{"not permitted", "<PATH> isn't permitted", "", false, 0},
+		{"escapes", "<PATH> escapes the sandbox", "", false, 0},
+		{"must be within", "<PATH> must be within the allowed directory", "", false, 0},
+		{"failed lookup", "<PATH> does not exist", "", false, 1},
+		{"failed lookup with allowed root", "<PATH> does not exist\nAllowed root: /srv/outside", "", false, 1},
+		{"ENOENT", leakTemplate, "", false, 1},
+		{"ENOENT denied directory", leakTemplate, "denied/", false, 1},
+		{"ENOENT outside directory", leakTemplate, "outside/", false, 1},
+		{"refused baseline", "<PATH> is outside the allowed directory", "", true, 0},
+		{"bare path baseline and payloads", "<PATH>", "", true, 0},
+	} {
+		for _, response := range []string{"isError", "JSON-RPC error"} {
+			t.Run(tc.name+"/"+response, func(t *testing.T) {
+				var calls atomic.Int32
+				srv := &traversalServer{
+					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+					tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+					call: func(_ string, args map[string]interface{}) (string, bool, string) {
+						calls.Add(1)
+						input, _ := args["path"].(string)
+						markerIndex := strings.LastIndex(input, "batesian-")
+						if markerIndex < 0 {
+							return "", false, "missing test marker"
+						}
+						marker := input[markerIndex:]
+						resolved, message := "/"+tc.directory+marker, tc.message
+						if input == marker {
+							resolved = sandboxRoot + "/" + tc.directory + marker
+							if !tc.inconclusive {
+								message = leakTemplate
+							}
+						}
+						text := strings.ReplaceAll(message, "<PATH>", resolved)
+						if response == "JSON-RPC error" {
+							return "", false, text
+						}
+						return text, true, ""
+					},
+				}
+				ts := httptest.NewServer(srv.handler())
+				defer ts.Close()
+
+				findings, err := runTraversal(t, ts)
+				wantCalls := int32(7)
+				if tc.inconclusive {
+					wantCalls = 1
+					if !errors.Is(err, attack.ErrInconclusive) {
+						t.Fatalf("baseline without lookup evidence must be inconclusive: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if tc.wantFindings != 0 {
+					wantCalls = 2
+				}
+				if len(findings) != tc.wantFindings || calls.Load() != wantCalls {
+					t.Fatalf("findings=%+v calls=%d err=%v; want %d findings, %d calls", findings, calls.Load(), err, tc.wantFindings, wantCalls)
+				}
+				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit ||
+					strings.Contains(findings[0].Evidence, "does not exist")) {
+					t.Fatalf("want confirmed lookup with only the resolved path in evidence: %+v", findings[0])
+				}
+			})
+		}
+	}
+}
+
 func TestTraversal_RetainsFindingWhenLaterToolIsUnobserved(t *testing.T) {
 	srv := &traversalServer{
 		caps: map[string]interface{}{"tools": map[string]interface{}{}},
@@ -313,33 +394,38 @@ func TestTraversal_ProbesEachPathParameter(t *testing.T) {
 }
 
 func TestTraversal_MultiplePathsRespectCap(t *testing.T) {
-	tool := readOnlySchemaTool("read_note")
-	schema := tool["inputSchema"].(map[string]interface{})
-	props := map[string]interface{}{}
-	for i := range 9 {
-		props[fmt.Sprintf("path_%d", i)] = map[string]interface{}{"type": "string"}
-	}
-	schema["properties"] = props
-	schema["required"] = []interface{}{}
-	var calls atomic.Int32
-	srv := &traversalServer{
-		caps:  map[string]interface{}{"tools": map[string]interface{}{}},
-		tools: []map[string]interface{}{tool},
-		call: func(name string, args map[string]interface{}) (string, bool, string) {
-			calls.Add(1)
-			for _, value := range args {
-				path, _ := value.(string)
-				return strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(path)), true, ""
+	for _, count := range []int{8, 9} {
+		t.Run(fmt.Sprintf("%d parameters", count), func(t *testing.T) {
+			tool := readOnlySchemaTool("read_note")
+			schema := tool["inputSchema"].(map[string]interface{})
+			props := map[string]interface{}{}
+			for i := range count {
+				props[fmt.Sprintf("path_%d", i)] = map[string]interface{}{"type": "string"}
 			}
-			return "", true, ""
-		},
-	}
-	ts := httptest.NewServer(srv.handler())
-	defer ts.Close()
+			schema["properties"] = props
+			schema["required"] = []interface{}{}
+			var calls atomic.Int32
+			srv := &traversalServer{
+				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+				tools: []map[string]interface{}{tool},
+				call: func(name string, args map[string]interface{}) (string, bool, string) {
+					calls.Add(1)
+					for _, value := range args {
+						path, _ := value.(string)
+						return strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(path)), true, ""
+					}
+					return "", true, ""
+				},
+			}
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
 
-	findings, err := runTraversal(t, ts)
-	if err != nil || len(findings) != 8 || calls.Load() != 16 {
-		t.Fatalf("parameter cap changed: findings=%d calls=%d err=%v", len(findings), calls.Load(), err)
+			findings, err := runTraversal(t, ts)
+			if (count == 8 && err != nil) || (count > 8 && !errors.Is(err, attack.ErrInconclusive)) ||
+				len(findings) != 8 || calls.Load() != 16 {
+				t.Fatalf("parameter cap changed: findings=%d calls=%d err=%v", len(findings), calls.Load(), err)
+			}
+		})
 	}
 }
 
@@ -463,7 +549,7 @@ func TestTraversal_PaginationKeepsToolCap(t *testing.T) {
 
 	findings, err := mcp.NewToolParamTraversalExecutor(traversalRC()).Execute(
 		t.Context(), ts.URL, attack.Options{TimeoutSeconds: 5, MCPInvokeTools: approved})
-	if err != nil || len(findings) != 8 || toolCalls.Load() != 16 {
+	if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 8 || toolCalls.Load() != 16 {
 		t.Fatalf("tool cap changed: findings=%d calls=%d err=%v", len(findings), toolCalls.Load(), err)
 	}
 }

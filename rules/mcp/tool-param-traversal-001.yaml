@@ -32,8 +32,10 @@ info:
     proves the escape, with zero bytes read. An echo of the caller's input with
     its dot-dot segments intact is not resolution evidence and is ignored, so a
     chatty tool is not accused of traversal for repeating what it was sent.
+    A message that refuses the path is not a lookup either.
     Rejected payloads do not stop later encodings or approved tools. Rejected
     variants remain not tested unless another variant proves an escape.
+    Parameters past the limit of eight per wire are reported as not tested.
 
     Candidates are approved, read-only annotated tools exposing a string parameter named
     like a filesystem path ("path", "file_path", "filename", "directory", ...).

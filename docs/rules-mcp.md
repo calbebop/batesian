@@ -1339,9 +1339,10 @@ traversal probe discloses a **resolved** absolute lookup in a directory outside
 the baseline's own tree - the server's own resolution proves the escape with
 zero bytes read. An echo of the caller's input with its dot-dot segments intact
 is not resolution evidence and is ignored, so a chatty read-only tool is not
-accused of traversal for repeating what it was sent. Without a resolved
-baseline lookup, the rule stops before sending traversal payloads and reports
-the probe inconclusive. A rejected payload does not prevent later encodings
+accused of traversal for repeating what it was sent. A message that refuses the
+path, such as "/x is outside the allowed directory", is not a lookup either.
+Without a resolved baseline lookup, the rule stops before sending traversal
+payloads and reports the probe inconclusive. A rejected payload does not prevent later encodings
 from being tested. If any payload is rejected and none proves an escape, the
 result is not tested rather than clean.
 
@@ -1354,7 +1355,9 @@ filesystem path (`path`, `file_path`, `filename`, `directory`, ...). A server
 whose safe tools take no such parameter reports clean: the rule does not
 dispatch unannotated tools, and the catalog records that trade-off here rather
 than hiding it behind a clean-looking result.
-The rule tests eligible parameters in name order, up to eight per wire.
+The rule tests up to eight eligible parameters per wire, in name order within
+each tool. If there are more, it keeps its findings and reports the check as
+incomplete.
 
 ---
 

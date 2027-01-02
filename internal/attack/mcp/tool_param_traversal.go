@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -99,12 +100,11 @@ func (e *ToolParamTraversalExecutor) probeSession(ctx context.Context, client *a
 
 	var findings []attack.Finding
 	var incomplete []string
-	driven := 0
+	if skipped := len(approvedCandidates) - traversalCaps; skipped > 0 {
+		incomplete = append(incomplete, fmt.Sprintf("%d path parameter(s) past the limit of %d", skipped, traversalCaps))
+		approvedCandidates = approvedCandidates[:traversalCaps]
+	}
 	for _, cand := range approvedCandidates {
-		if driven >= traversalCaps {
-			break
-		}
-		driven++
 		f, reason, hadRejectedPayload := e.probeTool(ctx, client, session, randID, cand)
 		if reason != "" {
 			if hadRejectedPayload {
@@ -396,10 +396,14 @@ func resolvedAbsolute(p string) bool {
 	return len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
+// failedLookup matches wording that says a path was looked up and not found.
+var failedLookup = regexp.MustCompile(`(?i)\b(no such file|not exist|doesn't exist|not found|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2)\b`)
+
 // leakedPath extracts the filesystem path the server looked for when it named
 // the canary, returning empty when the canary was not mentioned. The canary is
 // unique per run, so naming it means the server echoed its own resolution -
-// exactly the disclosure this oracle reads.
+// exactly the disclosure this oracle reads. Naming it is not enough by itself: a
+// message refusing the path names it too, so the line must report a failed lookup.
 func leakedPath(text, canary string) string {
 	if text == "" || !strings.Contains(text, canary) {
 		return ""
@@ -410,6 +414,7 @@ func leakedPath(text, canary string) string {
 		}
 		trimmed := strings.TrimSpace(line)
 		trimmed = strings.TrimPrefix(trimmed, "- ")
+		lookupFailed := false
 		for _, prefix := range []string{
 			"ENOENT: no such file or directory, open '",
 			"no such file or directory: ",
@@ -422,15 +427,28 @@ func leakedPath(text, canary string) string {
 				} else if len(trimmed) >= 2 && trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'' {
 					trimmed = trimmed[1 : len(trimmed)-1]
 				}
+				lookupFailed = true
 				break
 			}
 		}
 		if trimmed == "" {
 			continue
 		}
-		if looksLikePath(trimmed) {
+		if !looksLikePath(trimmed) {
+			continue
+		}
+		if lookupFailed {
 			return trimmed
 		}
+		// Without a failed-lookup prefix the line may continue after the path.
+		end := strings.Index(trimmed, canary) + len(canary)
+		if i := strings.IndexAny(trimmed[end:], " \t:;,\"')"); i >= 0 {
+			trimmed = trimmed[:end+i]
+		}
+		if !failedLookup.MatchString(strings.ReplaceAll(line, trimmed, "")) {
+			continue
+		}
+		return trimmed
 	}
 	return ""
 }
