@@ -579,18 +579,20 @@ func TestSessionFixation_ClosesPublishedSessionAfterChaining(t *testing.T) {
 }
 
 func TestSessionFixation_IncompleteControlNeedsEcho(t *testing.T) {
+	type controlCase struct {
+		status  int
+		message string
+	}
+	cases := []controlCase{{200, ""}, {429, ""}, {503, ""}, {-32603, ""}}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			for _, status := range []int{200, 400} {
+				cases = append(cases, controlCase{status, auth.message})
+			}
+		}
+	}
 	for _, mode := range []string{"fixable", "sessionless"} {
-		for _, tc := range []struct {
-			status  int
-			message string
-		}{
-			{200, ""},
-			{429, ""},
-			{503, ""},
-			{-32603, ""},
-			{200, "Authorization service unavailable"},
-			{400, "Authorization service unavailable"},
-		} {
+		for _, tc := range cases {
 			status := tc.status
 			t.Run(fmt.Sprintf("%s/%d/%s", mode, status, tc.message), func(t *testing.T) {
 				base := fixationServer(t, mode)
@@ -724,14 +726,20 @@ func TestSessionFixation_SessionRefusalResponses(t *testing.T) {
 }
 
 func TestSessionFixation_InternalCrossPrincipalIsInconclusive(t *testing.T) {
-	for _, tc := range []struct {
+	type errorCase struct {
 		code    int
 		message string
-	}{
+	}
+	cases := []errorCase{
 		{-32603, "Authorization service unavailable"},
 		{-32603, "Permission denied"},
-		{-32000, "Authorization service unavailable"},
-	} {
+	}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			cases = append(cases, errorCase{-32000, auth.message})
+		}
+	}
+	for _, tc := range cases {
 		for _, status := range []int{400, 200, 401, 403, 404} {
 			t.Run(fmt.Sprintf("%d/%d/%s", status, tc.code, tc.message), func(t *testing.T) {
 				base := fixationServer(t, "fixable")

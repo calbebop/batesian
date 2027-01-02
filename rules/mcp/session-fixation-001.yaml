@@ -43,8 +43,11 @@ info:
     512 bytes on 4xx. This includes HTTP 400 "No valid session ID provided" at
     initialize. HTTP 408, HTTP 429, HTTP 5xx, and JSON-RPC errors with code -32603
     alone do not establish a session refusal. "Server not initialized" counts on 4xx.
-    Backend failures do not count as refusals, whatever the JSON-RPC code.
-    This includes unavailable, unreachable, or timed-out authorization services.
+    Without HTTP 401 or 403, a matching JSON-RPC auth error must clearly refuse the
+    request, such as "Unauthorized", "Permission denied", or "Token required". Auth
+    terms or "Token expired" alone leave the check uncertain. A refusal that cites a
+    service failure, connection error, timeout, HTTP 5xx code, or rate limit also
+    leaves it uncertain.
     HTTP 401 and 403 still count where auth refusals are accepted.
 
     If initialize echoed the chosen ID and the follow-up worked, an unfinished
@@ -55,7 +58,8 @@ info:
     for later rules.
 
     With a second principal, the rule checks whether it can borrow the session.
-    HTTP auth refusals and matching JSON-RPC auth errors other than -32603 complete a denial.
+    HTTP auth refusals and matching clear JSON-RPC auth refusals other than -32603
+    complete a denial.
     Accepted borrows add a provenance hop. An unfinished borrow leaves the base
     fixation finding confirmed, but returns inconclusive for the borrow.
 

@@ -285,18 +285,6 @@ func sameToolListing(baseline, stripped map[string]interface{}) bool {
 	return true
 }
 
-// requireToolListing downgrades a granted tools/list verdict to undetermined
-// when the result has no tools array.
-func requireToolListing(verdict accessVerdict, resp *attack.Response) accessVerdict {
-	if verdict != accessGranted {
-		return verdict
-	}
-	if body, ok := parseResponseBody(resp.Body); !ok || !hasToolListing(body) {
-		return accessUndetermined
-	}
-	return accessGranted
-}
-
 // incompleteSessionFinding preserves an observation without claiming that an
 // unfinished comparison proved session-based access.
 func incompleteSessionFinding(rule attack.RuleContext, endpoint, observation, reason string) attack.Finding {

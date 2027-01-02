@@ -925,11 +925,14 @@ IDs do not count. Initialize and the never-initialized control also accept a
 plain text session refusal of at most 512 bytes on 4xx. This includes HTTP 400
 "No valid session ID provided" at initialize. HTTP 408, HTTP 429, HTTP 5xx,
 and JSON-RPC errors with code -32603 alone do not establish a session refusal.
-"Server not initialized" counts on 4xx. Backend failures do not count as refusals,
-whatever the JSON-RPC code. This includes unavailable, unreachable, or timed-out
-authorization services. HTTP 401 and 403 still count where auth refusals are accepted.
-HTTP auth refusals and matching JSON-RPC auth errors other than -32603 complete
-a cross-principal denial. An unfinished borrow leaves the base fixation finding
+"Server not initialized" counts on 4xx. Without HTTP 401 or 403, a matching
+JSON-RPC auth error must clearly refuse the request, such as "Unauthorized",
+"Permission denied", or "Token required". Auth terms or "Token expired" alone
+leave the check uncertain. A refusal that cites a service failure, connection
+error, timeout, HTTP 5xx code, or rate limit also leaves it uncertain.
+HTTP 401 and 403 still count where auth refusals are accepted.
+HTTP auth refusals and matching clear JSON-RPC auth refusals other than -32603
+complete a cross-principal denial. An unfinished borrow leaves the base fixation finding
 confirmed, but returns inconclusive for the borrow.
 
 If initialize echoed the chosen ID and the follow-up worked, an unfinished
@@ -1285,8 +1288,11 @@ The no-session control accepts a bare HTTP 400 or an explicit missing-session
 refusal. This includes "Missing Mcp-Session-Id header", "Session ID required",
 and the Go SDK's "is invalid during session initialization". Both session
 controls accept HTTP 401, 403, and 404. Matching auth refusals also count.
-Auth backend failures do not count as refusals, whatever the JSON-RPC code.
-This includes unavailable, unreachable, or timed-out authorization services.
+Without HTTP 401 or 403, a matching JSON-RPC auth error must clearly refuse the
+request, such as "Unauthorized", "Permission denied", or "Token required". Auth
+terms or "Token expired" alone leave the check uncertain. A refusal that cites a
+service failure, connection error, timeout, HTTP 5xx code, or rate limit also
+leaves it uncertain.
 HTTP 401 and 403 still refuse access; HTTP 404 also refuses both session controls.
 JSON-RPC session refusals may have a null, missing, or exact "server-error" ID.
 Both controls accept a short plain text session refusal on 4xx.
@@ -1294,8 +1300,9 @@ Both controls accept a short plain text session refusal on 4xx.
 
 HTTP 401, 403, and 404 take precedence over code -32603 in both controls.
 Matching auth refusals, and matching session refusals on other 4xx except 408
-and 429, also take precedence. Otherwise, code -32603, a transport failure,
-HTTP 408, 429, or 5xx, or an unanswered request stops the no-session check with
+and 429, also take precedence. This includes -32603 "Session not found or timed out".
+Otherwise, code -32603, a transport failure, HTTP 408, 429, or 5xx, or an
+unanswered request stops the no-session check with
 inconclusive and no finding. An unrecognized
 matching JSON-RPC error or other 4xx continues to the next control and replay.
 It does not count as a refusal. Unknown wording must not hide an accepted replay.

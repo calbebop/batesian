@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -214,8 +215,8 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	}
 	if !resp.IsSuccess() || !initializeSucceeded(resp.Body) {
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || !sessionBackendFailure(resp) &&
-			(sessionRefusalResponse(resp, 1) || sessionPlainTextRefusal(resp)) {
+			resp.StatusCode == http.StatusForbidden ||
+			sessionRefusalResponse(resp, 1) || sessionPlainTextRefusal(resp) {
 			return session, accessRefused
 		}
 		return session, accessUndetermined
@@ -294,50 +295,46 @@ func sessionResponseStatus(resp *attack.Response) bool {
 		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
 }
 
-// Internal errors and backend outages cannot establish a denial.
+// Internal errors cannot establish a denial in the replay or fixation checks.
 // Explicit HTTP authentication denials take precedence.
 func sessionInternalFailure(resp *attack.Response) bool {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return false
 	}
 	code, _ := jsonRPCErrorCode(resp.Body)
-	return code == -32603 || sessionBackendFailure(resp)
+	return code == -32603
 }
+
+var sessionTechnicalFailure = regexp.MustCompile(`(?i)\b(unavailable|unreachable|not reachable|not responding|timed out|timeout|` +
+	`(could not|cannot|unable to) (be reached|reach)|connection (error|failed|failure|refused|reset|closed)|` +
+	`(backend|service|server|system|provider) (failed|failure|error|is down|down)|5[0-9]{2}|rate[ -]?limit(ed|s|ing)?)\b`)
 
 // Backend failures are not credential refusals, whatever the RPC code.
 func sessionBackendFailure(resp *attack.Response) bool {
 	if resp == nil || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return false
 	}
-	message := strings.ToLower(jsonRPCErrorMessage(resp.Body))
-	code, _ := jsonRPCErrorCode(resp.Body)
-	if code != -32603 && sessionRefusalMessage(message, resp.StatusCode >= 400) {
-		return false
-	}
-	for _, phrase := range []string{
-		"unavailable", "timed out", "timeout", "unreachable", "not reachable", "not responding",
-		"could not be reached", "cannot be reached", "could not reach", "cannot reach", "unable to reach",
-	} {
-		if strings.Contains(message, phrase) {
-			return true
-		}
-	}
-	for _, subject := range []string{"backend", "service", "system", "provider"} {
-		for _, failure := range []string{" failed", " failure", " error"} {
-			if strings.Contains(message, subject+failure) {
-				return true
-			}
-		}
-	}
-	return false
+	return sessionTechnicalFailure.MatchString(strings.Join(strings.Fields(jsonRPCErrorMessage(resp.Body)), " "))
 }
 
-// Auth errors must answer this request. A code alone does not establish a denial.
-func sessionAuthRefusal(resp *attack.Response) bool {
+var sessionClearAuthRefusal = regexp.MustCompile(`(?i)\b(unauthorized|unauthenticated|not (authorized|authenticated)|` +
+	`(authentication|authorization) (required|failed)|login required|forbidden|permission denied|access denied|` +
+	`(invalid|missing) (bearer )?(tokens?|credentials?|api[ -]?keys?)|missing authorization header|` +
+	`(tokens?|credentials?|api[ -]?keys?) (is |are )?required|requires? (a |an )?(valid )?(bearer )?(tokens?|credentials?|api[ -]?keys?))\b`)
+
+// Without an HTTP denial, a matching auth error must clearly refuse the request.
+// Auth terminology or an expired token alone does not establish a denial.
+func sessionAuthRefusal(resp *attack.Response, expectedID int) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return true
+	}
 	body, ok := parseResponseBody(resp.Body)
-	message := jsonRPCErrorMessage(resp.Body)
-	return !sessionBackendFailure(resp) && sessionResponseStatus(resp) && ok && matchesRPCID(body, 2) &&
-		validRPCError(body) && (attack.AuthFlavoredMessage(message) || strings.Contains(strings.ToLower(message), "token expired"))
+	message := strings.Join(strings.Fields(jsonRPCErrorMessage(resp.Body)), " ")
+	return sessionResponseStatus(resp) && ok && matchesRPCID(body, expectedID) && validRPCError(body) &&
+		sessionClearAuthRefusal.MatchString(message) && !sessionBackendFailure(resp)
 }
 
 // sessionAccepted reports whether a follow-up call presenting sessionID is
@@ -370,9 +367,8 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 	}
 	// The control uses the credential that already worked with the chosen ID.
 	// The first follow-up cannot draw that conclusion from an auth status.
-	if allowAuthRefusal && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) ||
-		sessionRefusalResponse(resp, 2) || allowAuthRefusal &&
-		(sessionAuthRefusal(resp) || sessionPlainTextRefusal(resp)) {
+	if sessionRefusalResponse(resp, 2) || allowAuthRefusal &&
+		(sessionAuthRefusal(resp, 2) || sessionPlainTextRefusal(resp)) {
 		return accessRefused
 	}
 	response, parsed := parseResponseBody(resp.Body)

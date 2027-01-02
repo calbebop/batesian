@@ -789,14 +789,65 @@ func TestSessionAsCredential_MissingSessionRefusals(t *testing.T) {
 	}
 }
 
+// Auth wording has the same meaning at every step of these two session rules.
+var sessionAuthRefusalCases = []struct {
+	message string
+	refused bool
+}{
+	{"Unauthorized", true},
+	{"Unauthenticated", true},
+	{"Not authorized", true},
+	{"Not authenticated", true},
+	{"Authentication required", true},
+	{"Authorization required", true},
+	{"Login required", true},
+	{"Forbidden", true},
+	{"Permission denied", true},
+	{"Access denied", true},
+	{"Invalid token", true},
+	{"Invalid credentials", true},
+	{"Invalid API key", true},
+	{"Missing token", true},
+	{"Missing credentials", true},
+	{"Missing authorization header", true},
+	{"Authentication failed", true},
+	{"Authorization failed", true},
+	{"Token required", true},
+	{"A credential is required", true},
+	{"API keys are required", true},
+	{"Unauthorized: missing bearer token", true},
+	{"Authentication error: this service requires a token", true},
+	{"Authorization failed: system access requires a token", true},
+	{"This endpoint requires credentials", true},
+	{"This endpoint requires an API key", true},
+	{"Authorization server error", false},
+	{"Authorization server returned 503", false},
+	{"Authorization backend connection refused", false},
+	{"Authentication failed: connection refused", false},
+	{"Rate limit exceeded. Authenticate for a higher limit", false},
+	{"Token expired", false},
+	{"Authorization", false},
+	{"Authentication error", false},
+	{"Token validation failed", false},
+	{"Authentication failed: service unavailable", false},
+	{"Authorization failed: server error", false},
+	{"Authentication failed: backend failure", false},
+	{"Authentication failed: system failed", false},
+	{"Authentication failed: provider error", false},
+	{"Authentication failed: timed out", false},
+	{"Unauthorized: HTTP 503", false},
+	{"Permission denied: rate limit exceeded", false},
+}
+
 func TestSessionRules_SDKRefusalControls(t *testing.T) {
-	for _, tc := range []struct {
+	type refusalCase struct {
 		name        string
 		status      int
 		contentType string
 		body        string
 		refused     bool
-	}{
+	}
+	cases := []refusalCase{
 		{"python-missing", 400, "application/json", `{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Bad Request: Missing session ID"}}`, true},
 		{"python-unknown", 400, "text/plain; charset=utf-8", "Bad Request: No valid session ID provided", true},
 		{"typescript-uninitialized", 400, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Server not initialized"}}`, true},
@@ -807,18 +858,10 @@ func TestSessionRules_SDKRefusalControls(t *testing.T) {
 		{"auth-outage-400", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization service unavailable"}}`, false},
 		{"session-timed-out", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Session not found or timed out"}}`, true},
 		{"invalid-session-timed-out", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Invalid session: session timed out"}}`, true},
-		{"auth-error-service-token", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication error: this service requires a token"}}`, true},
-		{"auth-failed-system-token", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization failed: system access requires a token"}}`, true},
 		{"auth-system-failed", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization system failed"}}`, false},
 		{"auth-service-error", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication service error"}}`, false},
 		{"auth-provider-failure", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"auth provider failure"}}`, false},
-		{"unauthorized", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
-		{"authentication-required", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}`, true},
-		{"not-authorized", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Not authorized"}}`, true},
-		{"forbidden", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Forbidden"}}`, true},
-		{"invalid-token", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Invalid token"}}`, true},
-		{"authentication-failed", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication failed"}}`, true},
-		{"token-expired", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Token expired"}}`, true},
+		{"token-expired", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Token expired"}}`, false},
 		{"uninitialized-200", 200, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Server not initialized"}}`, false},
 		{"uninitialized-internal", 400, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Bad Request: Server not initialized"}}`, false},
 		{"plain-422", 422, "text/plain", "Bad Request: No valid session ID provided\n", true},
@@ -830,7 +873,19 @@ func TestSessionRules_SDKRefusalControls(t *testing.T) {
 		{"plain-long", 400, "text/plain", "Bad Request: No valid session ID provided" + strings.Repeat(" ", 512), false},
 		{"html", 400, "text/html", "<p>Bad Request: No valid session ID provided</p>", false},
 		{"json-as-text", 400, "text/plain", `{"jsonrpc":"2.0","id":"other-error","error":{"code":-32600,"message":"Bad Request: Missing session ID"}}`, false},
-	} {
+	}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			continue
+		}
+		for _, status := range []int{200, 400} {
+			cases = append(cases, refusalCase{
+				name: fmt.Sprintf("%d/%s", status, auth.message), status: status, contentType: "application/json",
+				body: fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":%q}}`, auth.message), refused: true,
+			})
+		}
+	}
+	for _, tc := range cases {
 		for _, control := range []string{"nosession", "neverissued", "fixation"} {
 			t.Run(control+"/"+tc.name, func(t *testing.T) {
 				var base *httptest.Server
@@ -890,7 +945,7 @@ func TestSessionRules_SDKRefusalControls(t *testing.T) {
 					}
 				} else if control == "nosession" {
 					switch tc.name {
-					case "other-id", "backend-error", "plain-backend", "plain-long", "html", "json-as-text":
+					case "other-id", "backend-error", "plain-backend", "plain-long", "html", "json-as-text", "token-expired":
 						assertSessionRisk(t, findings, err, "no-session no-credential control")
 					default:
 						if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
@@ -977,6 +1032,7 @@ func TestSessionAsCredential_ControlErrorBoundaries(t *testing.T) {
 			{"bare-400", 400, 0, "", true},
 			{"unrelated-400", 400, -32000, "Invalid request parameters", false},
 			{"internal-session", 400, -32603, "Missing session ID", false},
+			{"internal-session-timed-out", 400, -32603, "Session not found or timed out", false},
 			{"timeout-session", 408, -32000, "Missing session ID", false},
 			{"limited-session", 429, -32000, "Missing session ID", false},
 			{"server-session", 503, -32000, "Missing session ID", false},
@@ -1000,7 +1056,7 @@ func TestSessionAsCredential_ControlErrorBoundaries(t *testing.T) {
 				})
 				defer srv.Close()
 				findings, err := runSessionCred(t, srv)
-				if tc.bare && control == "nosession" || tc.name == "internal-session" {
+				if tc.bare && control == "nosession" || strings.HasPrefix(tc.name, "internal-session") {
 					if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
 						t.Fatalf("bare missing-header refusal: findings=%+v err=%v", findings, err)
 					}
@@ -1099,15 +1155,16 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 }
 
 func TestSessionAsCredential_InternalReplayIsInconclusive(t *testing.T) {
-	for _, body := range []string{
-		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization service unavailable"}}`,
-		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication backend timed out"}}`,
-		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization backend could not be reached"}}`,
-		`{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Authentication backend temporarily unavailable"}}`,
-		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization system failed"}}`,
+	bodies := []string{
 		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Authorization service unavailable"}}`,
 		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Permission denied"}}`,
-	} {
+	}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			bodies = append(bodies, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":%q}}`, auth.message))
+		}
+	}
+	for _, body := range bodies {
 		for _, status := range []int{400, 200, 401, 403, 404} {
 			t.Run(fmt.Sprintf("%d/%s", status, body), func(t *testing.T) {
 				base := sessionCredServer(t, "session-authenticates")
@@ -1154,26 +1211,33 @@ func TestSessionAsCredential_InternalReplayIsInconclusive(t *testing.T) {
 }
 
 func TestSessionAsCredential_DeniedReplayCompletesComparison(t *testing.T) {
-	for _, shape := range []string{"null", "429", "503"} {
-		for _, status := range []int{200, 400, 401, 403, 422} {
-			t.Run(fmt.Sprintf("%s/%d", shape, status), func(t *testing.T) {
-				base := sessionCredServer(t, "token-required:neverissued-"+shape)
-				defer base.Close()
-				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
-					if req["method"] != "tools/list" || r.Header.Get("Authorization") != "" ||
-						!strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "sess-") {
-						return false
-					}
-					writeSessionError(w, status, -32001, req["id"], "Permission denied")
-					return true
-				})
-				defer srv.Close()
-				findings, err := runSessionCred(t, srv)
-				if err != nil || len(findings) != 0 {
-					t.Fatalf("denied replay must be clean: findings=%+v err=%v", findings, err)
-				}
-			})
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			continue
 		}
+		t.Run(auth.message, func(t *testing.T) {
+			for _, shape := range []string{"null", "429", "503"} {
+				for _, status := range []int{200, 400, 401, 403, 422} {
+					t.Run(fmt.Sprintf("%s/%d", shape, status), func(t *testing.T) {
+						base := sessionCredServer(t, "token-required:neverissued-"+shape)
+						defer base.Close()
+						srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+							if req["method"] != "tools/list" || r.Header.Get("Authorization") != "" ||
+								!strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "sess-") {
+								return false
+							}
+							writeSessionError(w, status, -32001, req["id"], auth.message)
+							return true
+						})
+						defer srv.Close()
+						findings, err := runSessionCred(t, srv)
+						if err != nil || len(findings) != 0 {
+							t.Fatalf("denied replay must be clean: findings=%+v err=%v", findings, err)
+						}
+					})
+				}
+			}
+		})
 	}
 }
 

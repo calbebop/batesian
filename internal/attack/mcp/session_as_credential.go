@@ -150,7 +150,7 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			// control below: both ids were minted by this server, and the only
 			// difference between them is the credential presented when they were
 			// opened.
-		} else if sessionBackendFailure(anonResp) || classifyAuthAccess(anonResp, nil, 1) != accessRefused {
+		} else if !sessionAuthRefusal(anonResp, 1) {
 			unfinished(
 				"the anonymous initialize control at %s returned neither a matching result nor an authorization refusal, so whether this server enforces authorization could not be established", ep)
 			return nil, false
@@ -317,32 +317,29 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 	body, _ := parseResponseBody(resp.Body)
 	if mode == listAuthOnly || mode == listAnonymousAuth {
 		// Anonymous handler refusals may use the SDK's internal-error code.
-		if mode == listAnonymousAuth && sessionAuthRefusal(resp) {
-			return accessRefused, nil
-		}
-		if sessionInternalFailure(resp) {
+		if mode != listAnonymousAuth && sessionInternalFailure(resp) {
 			return accessUndetermined, nil
 		}
-		if sessionAuthRefusal(resp) {
+		if sessionAuthRefusal(resp, 2) {
 			return accessRefused, nil
 		}
-		return requireToolListing(classifyAuthAccess(resp, nil, 2), resp), body
-	}
-	// These statuses refuse access even when the body reports an internal error.
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
-		resp.StatusCode == http.StatusNotFound {
-		return accessRefused, nil
-	}
-	if sessionBackendFailure(resp) {
+		if resp.IsSuccess() && matchesRPCID(body, 2) && validRPCResult(body) && hasToolListing(body) {
+			return accessGranted, body
+		}
 		return accessUndetermined, nil
 	}
-	if sessionAuthRefusal(resp) || sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
+	// These statuses refuse access even when the body reports an internal error.
+	if resp.StatusCode == http.StatusNotFound || sessionAuthRefusal(resp, 2) ||
+		sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
 		return accessRefused, nil
 	}
 	// A matching session refusal on 4xx also takes precedence over an internal error.
 	if sessionResponseStatus(resp) && resp.StatusCode >= 400 && matchesRPCID(body, 2) &&
 		validRPCError(body) && sessionRefusalMessage(jsonRPCErrorMessage(resp.Body), true) {
 		return accessRefused, nil
+	}
+	if sessionBackendFailure(resp) {
+		return accessUndetermined, nil
 	}
 	// A failed no-session check must stop before replay.
 	if session.SessionID == "" {
