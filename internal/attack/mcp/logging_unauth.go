@@ -80,11 +80,9 @@ func (e *LoggingUnauthExecutor) Execute(ctx context.Context, target string, opts
 		return nil, fmt.Errorf("%w: MCP handshake succeeded at %s, but logging/setLevel returned no authorization verdict",
 			attack.ErrInconclusive, session.Endpoint)
 	}
-	confidence := attack.ConfirmedExploit
 	title := "MCP logging/setLevel returned a result without authentication"
 	description := fmt.Sprintf("logging/setLevel at %s returned a result for an anonymous request with an invalid level. The probe did not verify that a valid log-level change would be accepted.", session.Endpoint)
 	if signal == dispatchError {
-		confidence = attack.RiskIndicator
 		title = "MCP logging/setLevel returned a non-authentication error to an anonymous request"
 		description = fmt.Sprintf("logging/setLevel at %s returned a non-authentication JSON-RPC error for an anonymous request. The error may have come from validation before method dispatch; log-level control was not demonstrated.", session.Endpoint)
 	}
@@ -93,7 +91,7 @@ func (e *LoggingUnauthExecutor) Execute(ctx context.Context, target string, opts
 		RuleID:      e.rule.ID,
 		RuleName:    e.rule.Name,
 		Severity:    "medium",
-		Confidence:  confidence,
+		Confidence:  attack.RiskIndicator,
 		Title:       title,
 		Description: description,
 		Evidence:    fmt.Sprintf("HTTP %d from %s\nprobe level (invalid): %s\n%s", resp.StatusCode, session.Endpoint, bogusLevel, reason),

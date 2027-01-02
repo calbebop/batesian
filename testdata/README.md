@@ -94,7 +94,7 @@ also run in CI. `mcp-task-access-001`, `mcp-cache-scope-001`,
 | `mcp_log_optin_server.py` | 7804 | `mcp-log-optin-001` must fire on `always`; stay silent on `on-optin`; report not tested on `never` (three postures, see below) |
 | `mcp_tool_param_traversal_server.py` | 7805 | `mcp-tool-param-traversal-001` fires on `vulnerable` with `--mcp-invoke-tool read_note`; silent on `patched` |
 | `mcp_scope_confusion_server.py` | 7806 | `mcp-scope-confusion-001` must fire on `vulnerable`; stay silent on `patched` and `open`, on both legacy and `modern-` postures (needs two principals and `--mcp-scope-tool delete_item`) |
-| `mcp_shadow_surface_server.py` | 7807 + 6277 | `mcp-shadow-surface-001`: high on `shadow-open`, medium on `shadow-hardened`, low on `shadow-protected`, silent on `none` |
+| `mcp_shadow_surface_server.py` | 7807 + 6277 | `mcp-shadow-surface-001`: high indicator on `shadow-open`, medium indicator on `shadow-hardened`, low indicator on `shadow-protected`, silent on `none` |
 | `mcp_tool_poisoning_server.py` | 7808 | `mcp-tool-poisoning-001`: checks 1-3 fire on `poisoned`, check 4 fires on `drifting`, all silent on `clean` (three postures, see below) |
 | `mcp_vulnerable_version_server.py` | 7809 | `mcp-vulnerable-version-001` fires on `vulnerable`, `intermediate`, `recent`, and `prior_fix`; stays silent on `patched` and `unknown` (six postures, see below) |
 | `mcp_origin_prefix_bypass_server.py` | 7811 | `mcp-origin-prefix-bypass-001` fires on `prefix`; stays silent on `port-prefix`, `hardened`, and `open` |
@@ -406,8 +406,8 @@ stored items, so its approved
 defaulting to `shadow-open`:
 
 ```sh
-python testdata/mcp_shadow_surface_server.py shadow-open       # high finding
-python testdata/mcp_shadow_surface_server.py shadow-hardened   # medium finding
+python testdata/mcp_shadow_surface_server.py shadow-open       # high indicator
+python testdata/mcp_shadow_surface_server.py shadow-hardened   # medium indicator
 python testdata/mcp_shadow_surface_server.py shadow-protected  # low indicator
 python testdata/mcp_shadow_surface_server.py none              # silent
 batesian scan --target http://127.0.0.1:7807 --rule-ids mcp-shadow-surface-001 -v

@@ -362,11 +362,11 @@ def shadow_surface():
     ok_all = True
     rid = "mcp-shadow-surface-001"
 
-    def severity_for(doc):
+    def grade_for(doc):
         for f in doc.get("findings", []):
             if f.get("rule_id") == rid:
-                return f.get("severity")
-        return None
+                return f.get("severity"), f.get("confidence")
+        return None, None
 
     for posture, expect_sev in [("shadow-open", "high"), ("shadow-hardened", "medium"),
                                 ("shadow-protected", "low"), ("none", None)]:
@@ -375,15 +375,15 @@ def shadow_surface():
             fired, _, doc = scan(7807)
         finally:
             stop(p, l)
-        sev = severity_for(doc)
+        sev, confidence = grade_for(doc)
         if expect_sev is None:
             complete, detail = clean_rule(doc, rid)
             ok_all &= check("shadow none (silent)", rid not in fired and complete,
                             f"fired {sorted(fired)}; {detail}")
         else:
-            ok_all &= check(f"shadow {posture} ({expect_sev})",
-                            rid in fired and sev == expect_sev,
-                            f"severity {sev}; fired {sorted(fired)}")
+            ok_all &= check(f"shadow {posture} ({expect_sev}/indicator)",
+                            rid in fired and sev == expect_sev and confidence == "indicator",
+                            f"severity {sev}; confidence {confidence}; fired {sorted(fired)}")
     return ok_all
 
 

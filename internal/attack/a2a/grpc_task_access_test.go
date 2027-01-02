@@ -629,10 +629,12 @@ func TestGRPCTaskAccessOfficialSDK(t *testing.T) {
 					wantAnonymous = "anonymous list: private marker absent or denied"
 				}
 				if strings.HasPrefix(behavior, "subscribe-") {
+					wantConfidence = attack.RiskIndicator
 					wantAnonymous = "anonymous subscription: denied"
 				}
-				if strings.HasPrefix(behavior, "subscribe-later-") {
-					wantConfidence = attack.RiskIndicator
+				if behavior == "subscribe-leak" && (finding.Severity != "high" ||
+					!strings.Contains(finding.Description, "Confirm whether the subscription grant is intended")) {
+					t.Fatalf("initial subscription finding overstated its evidence: %+v", finding)
 				}
 				if tc.mode == "routed-missing-vulnerable" {
 					wantConfidence = attack.RiskIndicator

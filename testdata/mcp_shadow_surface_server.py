@@ -12,10 +12,10 @@ Deliberately vulnerable MCP test server for validating:
 Postures:
   shadow-open (default) - 6277 lists a tool without credentials and accepts
                           the foreign-Origin comparison.
-                          The rule MUST fire confirmed/high.
+                          The rule MUST fire indicator/high.
   shadow-hardened       - 6277 still lists anonymously, but refuses any
                           request carrying a foreign Origin with 403.
-                          The rule MUST fire confirmed/medium.
+                          The rule MUST fire indicator/medium.
   shadow-protected      - initialize is anonymous, but tools/list requires
                           authentication. Only the dashboard indicator fires.
   none                  - no shadow listener at all; only 7807 runs.

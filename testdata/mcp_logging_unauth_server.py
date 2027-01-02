@@ -3,7 +3,7 @@ Deliberately vulnerable MCP test server for validating:
   - mcp-logging-unauth-001: answers logging/setLevel without authentication.
 
 The server advertises the logging capability and dispatches logging/setLevel with
-no auth check, so the rule fires its medium/confirmed finding. The probe sends an
+no auth check, so the rule fires its medium/indicator finding. The probe sends an
 invalid level, which this server rejects with -32602 (nothing is changed).
 
 Run: python testdata/mcp_logging_unauth_server.py

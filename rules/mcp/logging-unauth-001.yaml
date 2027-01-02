@@ -14,9 +14,9 @@ info:
 
     The rule gates on the advertised logging capability, then sends a single
     logging/setLevel request with a deliberately invalid level string. A result
-    envelope confirms an anonymous response from the method. A non-authentication
-    JSON-RPC error is only an indicator: validation middleware may have generated
-    it before dispatch. The probe does not test a valid log-level change.
+    envelope is a medium indicator: accepting a bogus level does not prove that
+    a valid level change works. A non-authentication JSON-RPC error is also a
+    medium indicator and may come from validation before dispatch.
 
     Currency: logging/setLevel is normative in revisions 2024-11-05 through
     2025-11-25. The 2026-07-28 revision removes the method outright (log level is

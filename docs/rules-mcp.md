@@ -192,7 +192,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-prompt-unauth-001` | [Prompt Templates Without Authentication](#mcp-prompt-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
 | `mcp-tools-unauth-001` | [Tools Listed Without Authentication](#mcp-tools-unauth-001) | Info | indicator | - |
 | `mcp-completion-unauth-001` | [completion/complete Without Authentication](#mcp-completion-unauth-001) | Medium / Info | indicator / policy-confirmed | CWE-862 |
-| `mcp-logging-unauth-001` | [logging/setLevel Without Authentication](#mcp-logging-unauth-001) | Medium | confirmed / indicator | CWE-862 |
+| `mcp-logging-unauth-001` | [logging/setLevel Without Authentication](#mcp-logging-unauth-001) | Medium | indicator | CWE-862 |
 | `mcp-task-idor-001` | [Task Readable Across Authorization Contexts](#mcp-task-idor-001) | Critical / High | confirmed | CWE-639 / CWE-200 |
 | `mcp-task-access-001` | [MCP Tasks Extension Cross-Principal Access](#mcp-task-access-001) | High | indicator / policy-confirmed | CWE-639 |
 | `mcp-cache-scope-001` | [Public Cache Scope Across Principals](#mcp-cache-scope-001) | Medium | indicator | CWE-524 |
@@ -222,7 +222,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-fetch-robots-001` | [Fetch Robots Path Canonicalization](#mcp-fetch-robots-001) | Low | indicator | CWE-41 |
 | `mcp-fetch-robots-redirect-001` | [Fetch Robots Redirect Enforcement](#mcp-fetch-robots-redirect-001) | Low | indicator | CWE-693 |
 | `mcp-scope-confusion-001` | [Tool Scope Confusion](#mcp-scope-confusion-001) | High / Medium | confirmed / indicator | CWE-285 |
-| `mcp-shadow-surface-001` | [Shadow MCP Surface on an Adjacent Port](#mcp-shadow-surface-001) | High / Medium / Low | confirmed / indicator | CWE-488 |
+| `mcp-shadow-surface-001` | [Shadow MCP Surface on an Adjacent Port](#mcp-shadow-surface-001) | High / Medium / Low | indicator | CWE-488 |
 | `mcp-tool-poisoning-001` | [Tool Manifest Integrity (Poisoning)](#mcp-tool-poisoning-001) | Medium | indicator | CWE-74 |
 | `mcp-vulnerable-version-001` | [Known-Vulnerable Component Identity](#mcp-vulnerable-version-001) | High | indicator | CWE-1104 |
 | `mcp-origin-prefix-bypass-001` | [Origin Prefix-Match Bypass](#mcp-origin-prefix-bypass-001) | High | confirmed | CWE-346 |
@@ -509,10 +509,10 @@ produces no finding.
 
 `logging/setLevel` sets the server's minimum log verbosity. The rule checks the
 advertised `logging` capability, then sends an anonymous request with an invalid
-level. A result envelope is a medium **confirmed** finding. A non-authentication
-JSON-RPC error is a medium **indicator** because it may come from middleware
-before dispatch. The probe does not verify a valid log-level change. An auth
-rejection or missing capability produces no finding.
+level. A result envelope is a medium **indicator**: accepting a bogus level does
+not prove that a valid level change works. A non-authentication JSON-RPC error
+is also a medium **indicator** and may come from validation before dispatch.
+An auth rejection or missing capability produces no finding.
 
 **Currency.** `logging/setLevel` is normative in revisions 2024-11-05 through
 2025-11-25. The **2026-07-28** revision **removes the method outright** (log
@@ -1407,8 +1407,15 @@ indistinguishable from one that respects the gate. Two probes, in this order:
    `_meta`. At least one `notifications/message` frame must come back, otherwise
    the server does not log on this surface and the probe below could not tell
    compliance from silence. The rule then reports **not tested**, never clean.
-2. Probe: the identical `tools/list` with **no** `logLevel` in `_meta`. Any
-   `notifications/message` frame is the finding.
+2. Probe: the identical `tools/list` with **no** `logLevel` in `_meta`. A well-formed
+   `notifications/message` frame is a confirmed finding.
+
+A log frame needs `jsonrpc: "2.0"`, method `notifications/message`, no `id`, and
+object `params` with an RFC 5424 `level` and a `data` member. Data may be null.
+Malformed log frames are skipped while looking for a well-formed log frame or
+the JSON-RPC response. If either leg has malformed log frames but no well-formed
+one before the response, it is unreadable and yields **not observed**, never a
+finding or a clean result.
 
 Only positive evidence is reported. A silent control is incomplete. A server
 that logs for the control and sends a matching `tools/list` result without logs
@@ -1640,7 +1647,7 @@ receive no calls. A completed check with no findings is clean.
 
 ### mcp-shadow-surface-001
 
-**Shadow MCP Surface on an Adjacent Port (Inspector/Dashboard Class)** | Severity: High / Medium / Low | confirmed / indicator | CWE-488
+**Shadow MCP Surface on an Adjacent Port (Inspector/Dashboard Class)** | Severity: High / Medium / Low | indicator | CWE-488
 
 Looks for MCP surfaces the target host serves on ports adjacent to the one the
 scan was aimed at. Developer dashboards and inspector proxies bind to loopback
@@ -1662,11 +1669,11 @@ not evidence that a port lacks an MCP listener.
 Three outcomes, all from read-only probes:
 
 1. An anonymous legacy `initialize` or modern `server/discover` is followed by
-   a read-only listing advertised by that response. A nonempty listing confirms
-   an open surface. If discovery and the same listing also succeed with a
-   foreign Origin, the finding is **high**. A refused or inconclusive Origin
-   comparison leaves it at **medium**.
-2. A page fingerprinting as "MCP Inspector" or "Serena" without a confirmed
+   a read-only listing advertised by that response. A nonempty listing is an
+   **indicator**. Check whether that port is meant to be public. If discovery
+   and the same listing also succeed with a foreign Origin, severity is **high**.
+   A refused or inconclusive Origin comparison leaves it at **medium**.
+2. A page fingerprinting as "MCP Inspector" or "Serena" without an observed
    unauthenticated listing is a **low indicator** naming the exposed product page.
 3. Closed ports and unrelated services produce nothing. Transient or unanswered
    probes are incomplete.
