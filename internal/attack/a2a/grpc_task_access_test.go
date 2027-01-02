@@ -30,6 +30,7 @@ type grpcTaskFixture struct {
 	mu                        sync.Mutex
 	tasks                     map[a2a.TaskID]*a2a.Task
 	pushConfigs               map[a2a.TaskID]map[string]*a2a.PushConfig
+	pushCallbackPrivate       []string
 	updates                   map[a2a.TaskID]*grpcFixtureUpdate
 	mode                      string
 	scoped                    bool
@@ -69,7 +70,7 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 		for _, config := range configs {
 			control := strings.HasPrefix(config.ID, "control-")
 			if f.mode == "push-callback-no-control" && control ||
-				f.mode == "push-callback-no-probe" && !control {
+				(f.mode == "push-callback-no-probe" || f.mode == "push-callback-masked-no-probe") && !control {
 				continue
 			}
 			body := map[string]any{"statusUpdate": map[string]string{"taskId": string(task.ID)}}
@@ -84,7 +85,8 @@ func (f *grpcTaskFixture) SendMessage(ctx context.Context, req *a2a.SendMessageR
 			request.Header.Set("Content-Type", "application/json")
 			if config.Auth != nil {
 				switch f.mode {
-				case "push-callback-secure":
+				case "push-callback-secure", "push-callback-withheld-secure", "push-callback-masked-secure",
+					"push-callback-no-auth-secure":
 					request.Header.Set("Authorization", "Bearer "+config.Auth.Credentials)
 				case "push-callback-wrong":
 					request.Header.Set("Authorization", "Bearer wrong-credential")

@@ -48,6 +48,12 @@ func (f *grpcTaskFixture) CreateTaskPushConfig(ctx context.Context, req *a2a.Pus
 		f.pushConfigs[req.TaskID] = make(map[string]*a2a.PushConfig)
 	}
 	copy := *req
+	if strings.HasPrefix(f.mode, "push-callback-") {
+		f.pushCallbackPrivate = append(f.pushCallbackPrivate, string(req.TaskID), req.URL, req.Token)
+		if req.Auth != nil {
+			f.pushCallbackPrivate = append(f.pushCallbackPrivate, req.Auth.Credentials)
+		}
+	}
 	if f.mode == "push-callback-dropped-auth" {
 		copy.Auth = nil
 	}
@@ -55,7 +61,28 @@ func (f *grpcTaskFixture) CreateTaskPushConfig(ctx context.Context, req *a2a.Pus
 		return &copy, nil
 	}
 	f.pushConfigs[req.TaskID][req.ID] = &copy
-	return &copy, nil
+	return f.pushCallbackReply(&copy), nil
+}
+
+func (f *grpcTaskFixture) pushCallbackReply(config *a2a.PushConfig) *a2a.PushConfig {
+	copy := *config
+	if strings.HasPrefix(f.mode, "push-callback-masked-") {
+		copy.Token = "masked-token-canary"
+	}
+	if copy.Auth != nil {
+		auth := *copy.Auth
+		copy.Auth = &auth
+		switch {
+		case strings.HasPrefix(f.mode, "push-callback-withheld-"):
+			copy.Token = ""
+			copy.Auth.Credentials = ""
+		case strings.HasPrefix(f.mode, "push-callback-masked-"):
+			copy.Auth.Credentials = "masked-credential-canary"
+		case strings.HasPrefix(f.mode, "push-callback-no-auth-"):
+			copy.Auth = nil
+		}
+	}
+	return &copy
 }
 
 func (f *grpcTaskFixture) GetTaskPushConfig(ctx context.Context, req *a2a.GetTaskPushConfigRequest) (*a2a.PushConfig, error) {
@@ -77,7 +104,7 @@ func (f *grpcTaskFixture) GetTaskPushConfig(ctx context.Context, req *a2a.GetTas
 	if f.mode == "push-read-wrong" && grpcFixturePrincipal(ctx) != owner {
 		copy.URL = "https://unrelated.example/cb"
 	}
-	return &copy, nil
+	return f.pushCallbackReply(&copy), nil
 }
 
 func (f *grpcTaskFixture) ListTaskPushConfigs(ctx context.Context, req *a2a.ListTaskPushConfigRequest) (*a2a.ListTaskPushConfigResponse, error) {

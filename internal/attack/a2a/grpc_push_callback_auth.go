@@ -143,6 +143,7 @@ func (e *GRPCPushCallbackAuthExecutor) Execute(ctx context.Context, target strin
 			}
 		}
 	}()
+	var authReadback string
 	for _, config := range []struct {
 		id, callback, token string
 		auth                *a2apb.AuthenticationInfo
@@ -151,13 +152,16 @@ func (e *GRPCPushCallbackAuthExecutor) Execute(ctx context.Context, target strin
 		{"probe-" + vars.RandID, probeURL, "probe-token-" + vars.RandID,
 			&a2apb.AuthenticationInfo{Scheme: "Bearer", Credentials: credential}},
 	} {
-		id, createErr := grpcPushCallbackConfig(ctx, client, timeout, ownerHeaders, tenant, taskID,
+		id, readback, createErr := grpcPushCallbackConfig(ctx, client, timeout, ownerHeaders, tenant, taskID,
 			config.id, config.callback, config.token, config.auth, opts.TargetState, opts.A2AGRPCTarget)
 		if id != "" {
 			configs = append(configs, struct{ id, callback string }{id, config.callback})
 		}
 		if createErr != nil {
 			return nil, createErr
+		}
+		if config.auth != nil {
+			authReadback = readback
 		}
 	}
 	if err := grpcPushCallbackUpdate(ctx, client, timeout, ownerHeaders, tenant, taskID, contextID, vars.RandID); err != nil {
@@ -194,11 +198,11 @@ func (e *GRPCPushCallbackAuthExecutor) Execute(ctx context.Context, target strin
 	return []attack.Finding{{
 		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "high", Confidence: attack.ConfirmedExploit,
 		Title: "A2A gRPC push notification lacked the configured webhook credential",
-		Description: "The agent accepted and returned a gRPC push configuration with Bearer authentication, " +
+		Description: "The agent accepted a gRPC push configuration with Bearer authentication, " +
 			"then sent a task-matched notification without that credential. A separate delivery control succeeded.",
-		Evidence: fmt.Sprintf("binding: gRPC/v1.0\ndelivery control: received\nauthenticated callback: received\n"+
+		Evidence: fmt.Sprintf("binding: gRPC/v1.0\nBearer credential readback: %s\ndelivery control: received\nauthenticated callback: received\n"+
 			"Authorization header present: %s\nconfigured Bearer credential matched: no\ncallback URL, task ID, and credentials omitted",
-			yesNo(authz != "")),
+			authReadback, yesNo(authz != "")),
 		Remediation: e.rule.Remediation, TargetURL: opts.A2AGRPCTarget,
 	}}, nil
 }
@@ -241,7 +245,7 @@ func grpcPushCallbackTask(ctx context.Context, client a2apb.A2AServiceClient, ti
 
 func grpcPushCallbackConfig(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,
 	headers map[string]string, tenant, taskID, requestedID, callback, token string,
-	auth *a2apb.AuthenticationInfo, state *attack.TargetState, target string) (string, error) {
+	auth *a2apb.AuthenticationInfo, state *attack.TargetState, target string) (string, string, error) {
 	created, err := grpcPushCall(ctx, timeout, headers, func(callCtx context.Context) (*a2apb.TaskPushNotificationConfig, error) {
 		return client.CreateTaskPushNotificationConfig(callCtx, &a2apb.TaskPushNotificationConfig{
 			Tenant: tenant, TaskId: taskID, Id: requestedID, Url: callback, Token: token, Authentication: auth,
@@ -254,20 +258,28 @@ func grpcPushCallbackConfig(ctx context.Context, client a2apb.A2AServiceClient, 
 				ID: created.GetId(), ParentID: taskID, Endpoint: target, Cleanup: attack.CleanupUnavailable,
 				CleanupDetail: "create response did not confirm the requested callback"})
 		}
-		return "", fmt.Errorf("%w: gRPC push configuration was not accepted (status %s)",
+		return "", "", fmt.Errorf("%w: gRPC push configuration was not accepted (status %s)",
 			attack.ErrInconclusive, grpcStatus(err))
 	}
 	id := created.GetId()
 	readback, getErr := grpcPushGetCall(ctx, client, timeout, headers, tenant, taskID, id)
-	if getErr != nil || !grpcPushMatches(readback, tenant, taskID, id, callback) || readback.GetToken() != token {
-		return id, fmt.Errorf("%w: gRPC push configuration readback did not match", attack.ErrInconclusive)
+	if getErr != nil || !grpcPushMatches(readback, tenant, taskID, id, callback) {
+		return id, "", fmt.Errorf("%w: gRPC push configuration readback did not match", attack.ErrInconclusive)
 	}
-	if auth != nil && (readback.GetAuthentication() == nil ||
-		!strings.EqualFold(readback.GetAuthentication().GetScheme(), auth.Scheme) ||
-		readback.GetAuthentication().GetCredentials() != auth.Credentials) {
-		return id, fmt.Errorf("%w: gRPC push authentication readback did not match", attack.ErrInconclusive)
+	if auth == nil {
+		return id, "", nil
 	}
-	return id, nil
+	returnedAuth := readback.GetAuthentication()
+	switch {
+	case returnedAuth == nil:
+		return id, "no authentication returned", nil
+	case returnedAuth.GetCredentials() == "":
+		return id, "withheld", nil
+	case returnedAuth.GetCredentials() == auth.Credentials:
+		return id, "returned", nil
+	default:
+		return id, "changed", nil
+	}
 }
 
 func grpcPushCallbackUpdate(ctx context.Context, client a2apb.A2AServiceClient, timeout time.Duration,

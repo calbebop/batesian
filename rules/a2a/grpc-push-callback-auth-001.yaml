@@ -8,14 +8,19 @@ info:
     explicitly configured gRPC target, an authenticated principal, a matching
     Agent Card interface, and a local callback listener. It creates a disposable
     task, confirms its marked readback and delivery to a plain callback, then
-    checks a second callback
-    whose registered configuration contains a Bearer credential.
+    checks a second callback registered with a Bearer credential. The create
+    reply and read-back must match on task ID, config ID, and callback URL.
+    Tokens and authentication fields may be omitted or masked in replies.
 
     A missing or incorrect credential on a task-matched callback is reported
-    only after the delivery control succeeds. Missing callbacks, mismatched
-    configuration readback, and external OOB collectors are not tested. The
-    rule attempts to delete both push configurations after readback. The task
-    may remain because A2A has no task deletion operation.
+    as confirmed and high only after the delivery control succeeds. A correct
+    credential is clean. Dropping authentication from an accepted registration
+    and delivering without the credential is also a finding. Missing callbacks,
+    failed reads, mismatched config identity or callback URL, and external OOB
+    collectors are not tested. Evidence records how the read-back showed the
+    credential without exposing callback URLs, task IDs, tokens, credentials,
+    or masked values. The rule attempts to delete both push configurations.
+    The task may remain because A2A has no task deletion operation.
   references:
     - https://a2a-protocol.org/v1.0.1/specification/
     - https://cwe.mitre.org/data/definitions/345.html

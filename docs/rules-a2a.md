@@ -285,8 +285,14 @@ check the deployed SDK version and authorization wiring separately.
 
 Sends v1 `SendMessage` (falling back to v0.3 `message/send`) with the agent role,
 then **reads the task history back** to confirm whether the injection landed.
-Only when the injected message ID and marker are stored as an agent-role turn
-is a **confirmed** exploit reported. An agent reply quoting the marker is not proof.
+For messages whose parts contain the marker, the injected message ID decides the
+result. That ID under only the agent role is **confirmed**, even if a user turn
+with another ID quotes the marker. That ID under only the user role is **clean**,
+even if an agent reply with another ID quotes it. The same ID under both roles is
+**not tested**. If neither role has that ID, a marker found only under user roles
+is clean; an agent-only marker or a marker under both roles is not tested.
+Missing or unrecognized roles and non-object history items do not override a clear
+result. On their own, they cannot establish the role. History order does not matter.
 
 What is reported is the stored turn, not the acceptance. The specification defines
 the roles by direction (`ROLE_USER` client-to-server, `ROLE_AGENT` server-to-client)
@@ -297,11 +303,10 @@ history back cannot tell it from a genuine agent turn.
 Findings record the confirmed role relationship without task IDs, probe markers,
 or returned task content.
 
-A server that rejects the role (`-32602`), normalizes it to `user`, or does not
-persist the message is **clean**. When the history cannot be read back, or the reply
-carried no task (A2A permits answering a send with a Message), the rule reports **not
-tested**: its oracle never ran. That case used to be reported as a high-severity
-indicator, which was a finding produced because nothing had been determined.
+A server that rejects the role (`-32602`) or verifiably normalizes it to `user` is
+**clean**. Missing markers, unreadable history, and replies without a task (A2A
+permits answering a send with a Message) are **not tested**. A limited history can
+omit a stored turn, so absence does not prove the message was not persisted.
 
 Demonstrated by Palo Alto Networks Unit 42 (Oct 2025) against a Google ADK sample,
 achieving system-prompt exfiltration and an unauthorized action. Cross-session
@@ -540,14 +545,20 @@ This opt-in v1.0 rule requires `--a2a-grpc-target`, an authenticated principal
 one disposable task, confirms its marked readback, then registers a plain
 delivery control and a second callback
 with a generated Bearer credential, then sends a marked task update. Both push
-configs must match owner readback before delivery is tested.
+configs must match the create reply and owner readback on task ID, config ID, and
+callback URL before delivery is tested. Tokens and authentication fields may be
+withheld or masked in replies; the rule still tests delivery.
 
 A task-matched control callback must arrive before a missing or wrong Bearer
-credential on the second callback becomes a finding. Missing callbacks or
-unconfirmed registration are inconclusive. External OOB collectors are not
+credential on the second callback becomes a confirmed high finding. A correct
+credential is clean. This also detects an accepted registration whose authentication
+was dropped entirely. Missing callbacks, failed reads, or mismatched config identity
+or callback URL are inconclusive. External OOB collectors are not
 supported because the rule cannot observe the delivery control through them.
 The rule attempts to delete both configs and records cleanup status. The task
-may remain. Callback URLs, task IDs, and credentials are omitted from findings.
+may remain. Evidence records whether the read-back returned, withheld, or changed
+the Bearer credential, or returned no authentication. Callback URLs, task IDs,
+tokens, credentials, and masked values are omitted from evidence and errors.
 
 ---
 

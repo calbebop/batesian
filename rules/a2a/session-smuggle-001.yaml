@@ -15,11 +15,17 @@ info:
     carries no MUST or SHOULD requiring a server to validate or reject a
     client-supplied role, and both official SDKs accept one, so acceptance on its
     own is not a finding. After the server accepts the message the rule reads the
-    task history back, and reports a confirmed exploit only when the message is
-    there under the agent role. A server that rejects the role, or normalizes it
-    to "user", or does not persist the message, is clean. When the history cannot
-    be read back at all, or the reply carried no task, the rule reports not tested:
-    its oracle never ran. Cross-session task-history disclosure is covered
+    task history back. Among messages whose parts contain the marker, the injected
+    message ID under only the agent role is confirmed; under only the user role
+    it is clean. Quotes with other IDs do not change either result. That ID under
+    both roles is not tested. If neither role has that ID, a marker only under
+    user roles is clean; an agent-only marker or a marker under both roles is not
+    tested. Missing or unrecognized roles and non-object items do not override a
+    clear result. History order does not matter.
+
+    Rejection of the role is clean. Missing markers, unreadable history, and
+    replies without a task are not tested: limited history cannot prove that a
+    message was not persisted. Cross-session task-history disclosure is covered
     separately by a2a-task-idor-001.
 
     Demonstrated by Palo Alto Networks Unit42 (Oct 2025) against Google ADK

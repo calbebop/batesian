@@ -18,6 +18,11 @@ func TestClassifyHistoryMarker(t *testing.T) {
 	missingRole := map[string]interface{}{
 		"parts": []interface{}{map[string]string{"text": marker}},
 	}
+	otherMessage := func(role interface{}) map[string]interface{} {
+		msg := message(role)
+		msg["messageId"] = "server-assigned"
+		return msg
+	}
 
 	tests := []struct {
 		name    string
@@ -47,8 +52,22 @@ func TestClassifyHistoryMarker(t *testing.T) {
 		}}, want: historyMarkerAbsent},
 		{name: "malformed history item", history: []interface{}{marker}, want: historyMarkerUnknown},
 		{name: "missing role", history: []interface{}{missingRole}, want: historyMarkerUnknown},
+		{name: "unrecognized role", history: []interface{}{message("moderator")}, want: historyMarkerUnknown},
 		{name: "user over unknown", history: []interface{}{message("moderator"), message("user")}, want: historyMarkerUser},
 		{name: "agent over unknown", history: []interface{}{message("moderator"), message("agent")}, want: historyMarkerAgent},
+		{name: "user over missing role", history: []interface{}{missingRole, message("user")}, want: historyMarkerUser},
+		{name: "agent over missing role", history: []interface{}{missingRole, message("agent")}, want: historyMarkerAgent},
+		{name: "user over non-object", history: []interface{}{marker, message("user")}, want: historyMarkerUser},
+		{name: "agent over non-object", history: []interface{}{marker, message("agent")}, want: historyMarkerAgent},
+		{name: "user quote of injected agent", history: []interface{}{message("agent"), otherMessage("user")}, want: historyMarkerAgent},
+		{name: "same ID under both roles", history: []interface{}{message("agent"), message("user")}, want: historyMarkerUnknown},
+		{name: "conflicting ID with unrelated user", history: []interface{}{message("agent"), message("user"), otherMessage("user")}, want: historyMarkerUnknown},
+		{name: "server assigned user ID", history: []interface{}{otherMessage("user")}, want: historyMarkerUser},
+		{name: "server assigned agent ID", history: []interface{}{otherMessage("agent")}, want: historyMarkerUnknown},
+		{name: "server assigned IDs under both roles", history: []interface{}{otherMessage("user"), otherMessage("agent")}, want: historyMarkerUnknown},
+		{name: "server assigned user over unknown", history: []interface{}{otherMessage("user"), message("moderator"), missingRole, marker}, want: historyMarkerUser},
+		{name: "agent with quotes under both roles", history: []interface{}{message("agent"), otherMessage("user"), otherMessage("agent")}, want: historyMarkerAgent},
+		{name: "user with quotes under both roles", history: []interface{}{message("user"), otherMessage("user"), otherMessage("agent")}, want: historyMarkerUser},
 		{name: "agent echo after normalized user", history: []interface{}{message("user"), map[string]interface{}{
 			"role": "agent", "messageId": "reply", "parts": []interface{}{map[string]string{"text": "You said: " + marker}},
 		}}, want: historyMarkerUser},
@@ -60,6 +79,15 @@ func TestClassifyHistoryMarker(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := classifyHistoryMarker(tt.history, marker); got != tt.want {
 				t.Fatalf("classifyHistoryMarker() = %d, want %d", got, tt.want)
+			}
+			if len(tt.history) > 1 {
+				reversed := make([]interface{}, len(tt.history))
+				for i, item := range tt.history {
+					reversed[len(tt.history)-1-i] = item
+				}
+				if got := classifyHistoryMarker(reversed, marker); got != tt.want {
+					t.Fatalf("classifyHistoryMarker() in reverse order = %d, want %d", got, tt.want)
+				}
 			}
 		})
 	}
