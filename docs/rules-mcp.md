@@ -1359,7 +1359,9 @@ Mentioning an allowed root alone is not a refusal. OS errors such as
 "Access denied", "Permission denied", and "Operation not permitted" alone do
 not show containment. A bare resolved path counts as lookup evidence only when
 it is the whole error reply. Missing-file wording on another line counts only
-when no other path is named. Successful path-only replies remain uncertain.
+when the path's own line contains only that path and punctuation, and the rest
+of the reply contains only missing-file wording and punctuation.
+Successful path-only replies remain uncertain.
 Trailing diagnostics are excluded from path comparisons.
 
 An outside path with uncertain lookup evidence produces a medium risk indicator

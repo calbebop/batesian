@@ -418,6 +418,10 @@ func resolvedAbsolute(p string) bool {
 // remain observations, even when their wording does not establish a lookup.
 var failedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|not exist|doesn't exist|not found|cannot be found|not be found|is not a (file|directory)|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
+// Cross-line lookup evidence must contain only missing-file wording and punctuation.
+var onlyFailedLookup = regexp.MustCompile(`(?i)^[[:space:][:punct:]]*(\b(no such (file( or directory)?|directory|path)|(does )?not exist|doesn't exist|not found|(cannot|could not|not) be found|is not a (file|directory)|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b[[:space:][:punct:]]*)+$`)
+var onlyPunctuation = regexp.MustCompile(`^[[:space:][:punct:]]*$`)
+
 // Definite missing-file errors can share generic wrappers with the control.
 var definiteFailedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
@@ -475,8 +479,9 @@ func leakedPath(text, canary string, isError bool) (string, bool, string) {
 		}
 		diagnostic := strings.ReplaceAll(line, trimmed, "")
 		messageDiagnostic := strings.ReplaceAll(text, trimmed, "")
-		// Use other lines only when they name no other path.
-		if !strings.ContainsAny(messageDiagnostic, `/\`) {
+		// Borrow missing-file wording only from an otherwise empty reply.
+		if onlyPunctuation.MatchString(strings.Replace(line, trimmed, "", 1)) &&
+			onlyFailedLookup.MatchString(strings.Replace(text, line, "", 1)) {
 			diagnostic = messageDiagnostic
 		}
 		// A bare path proves a lookup only when it is the whole error reply.
