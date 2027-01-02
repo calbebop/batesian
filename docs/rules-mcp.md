@@ -1139,11 +1139,18 @@ fire and the dispatcher runs each element. Detection sends the **identical**
 request twice, differing only in batch wrapping: a single object (control) and a
 one-element array (test). A **confirmed** finding is raised only when the control
 is rejected (HTTP 401/403 or a JSON-RPC auth error) but the batch is processed and
-returns a result. Two gate shapes are probed: an auth gate on `initialize`, and a
-per-method gate on `tools/resources/prompts` list when `initialize` is open. A
-server that rejects the batch the same way, or rejects the array outright,
-produces no finding. The rule only sends `initialize` and `*list` requests; it
-never invokes a tool or mutates state.
+returns a result. HTTP 401/403 is sufficient regardless of the response body.
+For a JSON-RPC auth error, the control accepts a matching numeric ID, a null ID,
+or a missing ID. Numeric IDs are compared by exact value; string IDs remain distinct.
+The result must be absent or null. An unjudged control skips the batch and returns
+`ErrInconclusive` without a finding. A later confirmed finding is returned alongside
+the earlier inconclusive reason.
+
+Two gate shapes are probed: an auth gate on `initialize`, and a per-method gate
+on `tools/resources/prompts` list when `initialize` is open. A server that rejects
+the batch the same way, including an auth error with no ID, or rejects the array
+outright, produces no finding. The rule only sends `initialize` and `*list`
+requests; it never invokes a tool or mutates state.
 
 Currency: JSON-RPC batching is normative in revisions 2024-11-05 and 2025-03-26
 and was removed in 2025-06-18, so a compliant current server rejects batches. The
@@ -1623,6 +1630,8 @@ Findings omit raw server names and version suffixes.
 - **mcp-git** >=2026.10.10 <2026.12.5 - forged tree path denial of service (GHSA-9mfh-3wgg-p688; fixed in 2026.12.5)
 - **mcp-git** >=2026.11.4 <2026.12.5 - merge deletes submodule files (GHSA-p8rj-2xm4-cpcj; fixed in 2026.12.5)
 - **mcp-git** >=2026.11.4 <2026.12.18 - credential disclosure from an `ext::` remote command (GHSA-3vc8-qc33-7g2j; fixed in 2026.12.18)
+- **mcp-git** >=2026.10.10 <=2026.12.18 - credential disclosure in failed lazy-fetch errors (GHSA-wmqp-mjqx-wrvr; fixed in 2026.12.25)
+- **mcp-git** >=2026.10.10 <=2026.12.25 - remote-helper credential disclosure in failed lazy-fetch errors (GHSA-767g-jfjh-q6cm; fixed in 2027.1.1)
 - **serena** <1.5.2 - dashboard memory poisoning to RCE via DNS rebinding (CVE-2026-49471)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - path validation mismatch (GHSA-7rgq-gccq-qphx; fixed in 2.0.1)
 - **secure-filesystem-server** >=1.0.0 <2.0.1 - symlink metadata disclosure (GHSA-hhwq-wxfx-cj7g; fixed in 2.0.1)
@@ -1656,6 +1665,7 @@ Findings omit raw server names and version suffixes.
 - **mcp-fetch** >=2026.10.10 <2026.12.5 - robots UTF-8 BOM bypass (GHSA-ggc4-rvqq-2xjh; fixed in 2026.12.5)
 - **mcp-fetch** >=2026.10.10 <2026.12.5 - punycode charset hang (GHSA-m4f6-xq5r-g74q; fixed in 2026.12.5)
 - **mcp-fetch** >=2026.10.10 <2026.12.11 - compressed response raw-byte cap bypass (GHSA-hv7x-73r7-c6pf; fixed in 2026.12.11)
+- **mcp-fetch** >=2026.10.10 <=2026.12.25 - robots bypass through Windows path spellings (GHSA-787h-3pcj-2q7j; fixed in 2027.1.1)
 
 The `mcp-remote` client, Inspector and MCPJam control interfaces, and older Git
 server releases cannot be identified by a target MCP handshake. The
@@ -1668,8 +1678,9 @@ earlier advisories. The December 5 Git indicators above describe releases under
 the earlier hardened model; they do not match 2026.12.11 or later. A newer
 version does not make an untrusted repository safe to open. `--repository`
 limits tool-call paths, but it does not restrict programs or paths named by the
-repository's own configuration and contents. The later `ext::` credential
-advisory remains independently matched through 2026.12.11.
+repository's own configuration and contents. The later credential
+advisories are matched separately: `ext::` through 2026.12.11, lazy-fetch errors
+through 2026.12.18, and remote-helper addresses through 2026.12.25.
 
 In the [2026.12.18 Git server](https://github.com/modelcontextprotocol/servers/blob/v2.9.0/src/git/src/mcp_server_git/server.py),
 `git_status` and the diff tools still advertise `readOnlyHint: true`.

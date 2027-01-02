@@ -74,8 +74,8 @@ func TestVV_VulnerableGitFires(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(findings) != 25 {
-		t.Fatalf("expected 25 findings, got %d: %+v", len(findings), findings)
+	if len(findings) != 27 {
+		t.Fatalf("expected 27 findings, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
 	if f.Severity != "medium" || f.Confidence != attack.RiskIndicator {
@@ -95,7 +95,7 @@ func TestVV_VulnerableGitFires(t *testing.T) {
 
 // TestVV_PatchedSilent: same product at the patched version.
 func TestVV_PatchedSilent(t *testing.T) {
-	ts := vvServer("mcp-git", "2026.12.18")
+	ts := vvServer("mcp-git", "2027.1.1")
 	defer ts.Close()
 
 	findings, err := runVV(t, ts)
@@ -156,7 +156,7 @@ func TestVV_Boundaries(t *testing.T) {
 	}{
 		{"serena at bound excluded", "serena", "1.5.2", 0},
 		{"serena just below fires", "serena", "1.5.1", 1},
-		{"git at lower bound fires", "mcp-git", "2026.10.10", 25},
+		{"git at lower bound fires", "mcp-git", "2026.10.10", 27},
 	}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
@@ -204,7 +204,7 @@ func TestVV_OmitsReportedVersionSuffix(t *testing.T) {
 		name, product, version, want string
 		count                        int
 	}{
-		{"build suffix", "mcp-git", "2026.10.19+" + private, "2026.10.19", 25},
+		{"build suffix", "mcp-git", "2026.10.19+" + private, "2026.10.19", 27},
 		{"prerelease suffix", "serena", "1.5.2-rc." + private, "1.5.2 (prerelease)", 1},
 		{"unparseable", "serena", private, "unparseable", 1},
 	} {
@@ -240,7 +240,8 @@ func TestVV_ReferenceServerAdvisoryRanges(t *testing.T) {
 		"GHSA-8qfg-5898-h84g": true, "GHSA-669j-gr7x-36h5": true,
 		"GHSA-3xw7-4r9f-3qf8": true, "GHSA-8hv3-6wmw-hg7m": true,
 		"GHSA-ggc4-rvqq-2xjh": true, "GHSA-m4f6-xq5r-g74q": true,
-		"GHSA-hv7x-73r7-c6pf": true,
+		"GHSA-hv7x-73r7-c6pf": true, "GHSA-wmqp-mjqx-wrvr": true,
+		"GHSA-767g-jfjh-q6cm": true, "GHSA-787h-3pcj-2q7j": true,
 	}
 	cases := []struct {
 		name, version string
@@ -439,6 +440,53 @@ func TestVV_DecemberAdvisoryRanges(t *testing.T) {
 	}
 }
 
+func TestVV_JanuaryAdvisoryRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, advisory, severity, fixed, note string
+		want                                           bool
+	}{
+		{"mcp-git", "2026.10.9", "GHSA-wmqp-mjqx-wrvr", "", "", "", false},
+		{"mcp-git", "2026.10.10", "GHSA-wmqp-mjqx-wrvr", "medium", "2026.12.25", "partial clone", true},
+		{"mcp-git", "2026.12.18", "GHSA-wmqp-mjqx-wrvr", "medium", "2026.12.25", "partial clone", true},
+		{"mcp-git", "2026.12.25-rc.1", "GHSA-wmqp-mjqx-wrvr", "", "", "", false},
+		{"mcp-git", "2026.12.25", "GHSA-wmqp-mjqx-wrvr", "", "", "", false},
+		{"mcp-git", "2026.10.9", "GHSA-767g-jfjh-q6cm", "", "", "", false},
+		{"mcp-git", "2026.10.10", "GHSA-767g-jfjh-q6cm", "low", "2027.1.1", "remote-helper", true},
+		{"mcp-git", "2026.12.25", "GHSA-767g-jfjh-q6cm", "low", "2027.1.1", "remote-helper", true},
+		{"mcp-git", "2027.1.1-rc.1", "GHSA-767g-jfjh-q6cm", "", "", "", false},
+		{"mcp-git", "2027.1.1", "GHSA-767g-jfjh-q6cm", "", "", "", false},
+		{"mcp-fetch", "2026.10.9", "GHSA-787h-3pcj-2q7j", "", "", "", false},
+		{"mcp-fetch", "2026.10.10", "GHSA-787h-3pcj-2q7j", "low", "2027.1.1", "Windows-backed origin", true},
+		{"mcp-fetch", "2026.12.25", "GHSA-787h-3pcj-2q7j", "low", "2027.1.1", "Windows-backed origin", true},
+		{"mcp-fetch", "2027.1.1-rc.1", "GHSA-787h-3pcj-2q7j", "", "", "", false},
+		{"mcp-fetch", "2027.1.1", "GHSA-787h-3pcj-2q7j", "", "", "", false},
+	} {
+		t.Run(tc.advisory+"/"+tc.version, func(t *testing.T) {
+			ts := vvServer(tc.name, tc.version)
+			defer ts.Close()
+			findings, err := runVV(t, ts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matches := 0
+			for _, finding := range findings {
+				if finding.FingerprintKey != tc.advisory {
+					continue
+				}
+				matches++
+				if finding.Severity != tc.severity || finding.Confidence != attack.RiskIndicator ||
+					!strings.Contains(finding.Remediation, tc.fixed+" or later") ||
+					!strings.Contains(finding.Remediation, tc.note) {
+					t.Fatalf("unexpected advisory finding: %+v", finding)
+				}
+			}
+			if matches > 1 || (matches == 1) != tc.want {
+				t.Fatalf("got %d matches, want match=%v: %+v", matches, tc.want, findings)
+			}
+		})
+	}
+}
+
 func TestVV_DecemberGitAdvisoryRanges(t *testing.T) {
 	cases := []struct {
 		ref, first, last, after, before, severity, note string
@@ -539,8 +587,8 @@ func TestVV_GitTrustModelGuidance(t *testing.T) {
 			if matched != tc.count {
 				t.Fatalf("matched %d, want %d: %+v", matched, tc.count, findings)
 			}
-			if (tc.version == "2026.12.11" && len(findings) != 1) ||
-				(tc.version == "2026.12.18" && len(findings) != 0) {
+			if (tc.version == "2026.12.11" && len(findings) != 3) ||
+				(tc.version == "2026.12.18" && len(findings) != 2) {
 				t.Fatalf("unexpected trust-model boundary findings: %+v", findings)
 			}
 		})
@@ -656,7 +704,7 @@ func TestVV_UnparseableGitVersionReportsOnce(t *testing.T) {
 	defer ts.Close()
 	findings, err := runVV(t, ts)
 	if err != nil || len(findings) != 1 || findings[0].Severity != "low" ||
-		strings.Count(findings[0].Evidence, "GHSA-") != 36 ||
+		strings.Count(findings[0].Evidence, "GHSA-") != 38 ||
 		!strings.Contains(findings[0].Evidence, "GHSA-9vjp-x34c-xg6v") {
 		t.Fatalf("findings=%+v err=%v", findings, err)
 	}
@@ -771,7 +819,7 @@ func TestVV_UsesSuppliedTokenForReadOnlyInventory(t *testing.T) {
 			defer ts.Close()
 			exec := mcp.NewVulnerableVersionExecutor(vvRC())
 			findings, err := exec.Execute(t.Context(), ts.URL, attack.Options{TimeoutSeconds: 5, Token: "inventory-token"})
-			if err != nil || len(findings) != 25 {
+			if err != nil || len(findings) != 27 {
 				t.Fatalf("authenticated inventory: findings=%+v err=%v", findings, err)
 			}
 			for _, finding := range findings {
