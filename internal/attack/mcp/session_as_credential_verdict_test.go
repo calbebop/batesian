@@ -13,6 +13,15 @@ import (
 
 func sessionVerdictServer(t *testing.T, mode string) *httptest.Server {
 	t.Helper()
+	mode, message, _ := strings.Cut(mode, ":")
+	if message == "" {
+		message = "Permission denied"
+	}
+	status := http.StatusOK
+	if strings.HasSuffix(mode, "-400") {
+		status = http.StatusBadRequest
+		mode = strings.TrimSuffix(mode, "-400")
+	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusNoContent)
@@ -48,7 +57,8 @@ func sessionVerdictServer(t *testing.T, mode string) *httptest.Server {
 					rpcError(-32602, "Invalid params")
 					return
 				case "rpc-auth-init":
-					rpcError(-32001, "Permission denied")
+					w.WriteHeader(status)
+					rpcError(-32001, message)
 					return
 				case "expired-session", "expired-session-404":
 					w.WriteHeader(http.StatusUnauthorized)
@@ -76,10 +86,11 @@ func sessionVerdictServer(t *testing.T, mode string) *httptest.Server {
 					}
 					return
 				}
-				result(map[string]interface{}{"tools": []interface{}{}})
+				result(map[string]interface{}{"tools": []interface{}{map[string]interface{}{"name": "test-tool"}}})
 			case "anonymous":
 				if mode == "rpc-auth-list" {
-					rpcError(-32001, "Permission denied")
+					w.WriteHeader(status)
+					rpcError(-32001, message)
 				} else {
 					rpcError(-32001, "Session not found")
 				}
@@ -116,14 +127,20 @@ func TestSessionAsCredential_AuthControlRequiresAuthRefusal(t *testing.T) {
 }
 
 func TestSessionAsCredential_JSONRPCAuthControl(t *testing.T) {
-	for _, mode := range []string{"rpc-auth-init", "rpc-auth-list"} {
-		t.Run(mode, func(t *testing.T) {
-			srv := sessionVerdictServer(t, mode)
-			defer srv.Close()
-			findings, err := runSessionCred(t, srv)
-			if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
-				t.Fatalf("explicit auth boundary and session-only access: findings=%+v err=%v", findings, err)
-			}
-		})
+	for _, auth := range sessionAuthRefusalCases {
+		for _, mode := range []string{"rpc-auth-init", "rpc-auth-init-400", "rpc-auth-list", "rpc-auth-list-400"} {
+			t.Run(mode+"/"+auth.message, func(t *testing.T) {
+				srv := sessionVerdictServer(t, mode+":"+auth.message)
+				defer srv.Close()
+				findings, err := runSessionCred(t, srv)
+				if auth.refused {
+					if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+						t.Fatalf("explicit auth boundary and session-only access: findings=%+v err=%v", findings, err)
+					}
+				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("unclear auth control must stay incomplete: findings=%+v err=%v", findings, err)
+				}
+			})
+		}
 	}
 }

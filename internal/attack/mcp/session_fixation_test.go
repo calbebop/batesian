@@ -48,6 +48,7 @@ func writeToolsResult(w http.ResponseWriter, id interface{}) {
 //     for. A plain initialize on the same endpoint still succeeds.
 func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httptest.Server {
 	t.Helper()
+	mode, response, _ := strings.Cut(mode, ":")
 	var mu sync.Mutex
 	valid := map[string]bool{}
 	counter := 0
@@ -105,7 +106,8 @@ func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httpte
 				counter++
 				sid = fmt.Sprintf("srv-%d", counter)
 			case "fixable", "notify-502", "notify-rpc-error", "followup-plain-200", "followup-wrong-id", "followup-rpc-error",
-				"cross-principal-502", "cross-principal-plain-200", "cross-principal-refused":
+				"followup-null", "followup-empty-result", "control-null", "control-empty-result",
+				"cross-principal-502", "cross-principal-plain-200", "cross-principal-refused", "cross-principal-empty-result":
 				if supplied != "" {
 					sid = supplied // VULNERABLE: trusts the client-chosen id
 				} else {
@@ -147,6 +149,41 @@ func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httpte
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			mu.Lock()
+			known := valid[supplied]
+			mu.Unlock()
+			stage, shape, _ := strings.Cut(response, "-")
+			if stage == "followup" && known && strings.HasPrefix(supplied, "batesian-fixed-") || stage == "control" && !known {
+				switch shape {
+				case "401":
+					w.WriteHeader(http.StatusUnauthorized)
+				case "403":
+					w.WriteHeader(http.StatusForbidden)
+				case "404":
+					w.WriteHeader(http.StatusNotFound)
+				case "session-error", "rpc-auth":
+					message := "Unauthorized"
+					if shape == "session-error" {
+						w.WriteHeader(http.StatusUnauthorized)
+						message = "Unknown session"
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id,
+						"error": map[string]interface{}{"code": -32000, "message": message}})
+				default:
+					t.Errorf("unknown response shape %q", shape)
+				}
+				return
+			}
+			if (mode == "followup-null" || mode == "followup-empty-result") && known && strings.HasPrefix(supplied, "batesian-fixed-") ||
+				(mode == "control-null" || mode == "control-empty-result") && !known ||
+				mode == "cross-principal-empty-result" && r.Header.Get("Authorization") == "Bearer victim-token" {
+				var result interface{} = map[string]interface{}{}
+				if mode == "followup-null" || mode == "control-null" {
+					result = nil
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": result})
+				return
+			}
 			if r.Header.Get("Authorization") == "Bearer victim-token" {
 				switch mode {
 				case "cross-principal-502":
@@ -156,17 +193,29 @@ func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httpte
 					_, _ = w.Write([]byte("ok"))
 					return
 				case "cross-principal-refused":
-					w.WriteHeader(http.StatusForbidden)
+					switch response {
+					case "rpc-auth", "rpc-auth-400":
+						status := http.StatusOK
+						if response == "rpc-auth-400" {
+							status = http.StatusBadRequest
+						}
+						writeSessionError(w, status, -32001, id, "Permission denied")
+					case "401":
+						w.WriteHeader(http.StatusUnauthorized)
+					default:
+						w.WriteHeader(http.StatusForbidden)
+					}
 					return
 				}
 			}
 			if mode == "sessionless" {
+				if response == "length-limit" && len(supplied) > 28 || response == "prefix-limit" && !strings.HasPrefix(supplied, "batesian-fixed-") {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				writeToolsResult(w, id) // accepts regardless of session
 				return
 			}
-			mu.Lock()
-			known := valid[supplied]
-			mu.Unlock()
 			if !known {
 				w.WriteHeader(http.StatusNotFound) // spec: unknown session => 404
 				return
@@ -341,22 +390,95 @@ func TestSessionFixation_CrossPrincipal(t *testing.T) {
 }
 
 func TestSessionFixation_UnjudgedFollowUp(t *testing.T) {
-	for _, mode := range []string{"followup-plain-200", "followup-wrong-id", "followup-rpc-error"} {
-		t.Run(mode, func(t *testing.T) {
-			srv := fixationServer(t, mode)
+	for _, tt := range []struct {
+		mode   string
+		reason string
+	}{
+		{"followup-plain-200", "follow-up call"},
+		{"followup-wrong-id", "follow-up call"},
+		{"followup-rpc-error", "follow-up call"},
+		{"followup-null", "follow-up call"},
+		{"followup-empty-result", "follow-up call"},
+		{"control-null", "never-initialized control"},
+		{"control-empty-result", "never-initialized control"},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			srv := fixationServer(t, tt.mode)
 			defer srv.Close()
 
 			findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
 				Execute(context.Background(), srv.URL, testOpts())
-			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
-				t.Fatalf("want incomplete follow-up without findings, got findings=%+v err=%v", findings, err)
+			if strings.HasPrefix(tt.mode, "control-") {
+				assertSessionRisk(t, findings, err, tt.reason)
+			} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("want incomplete %s without findings, got findings=%+v err=%v", tt.reason, findings, err)
+			}
+		})
+	}
+}
+
+func TestSessionFixation_ComparableControlIDs(t *testing.T) {
+	for _, response := range []string{"length-limit", "prefix-limit"} {
+		t.Run(response, func(t *testing.T) {
+			srv := fixationServer(t, "sessionless:"+response)
+			defer srv.Close()
+			findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+				Execute(context.Background(), srv.URL, testOpts())
+			if err != nil || len(findings) != 0 {
+				t.Fatalf("header validation is not session fixation: findings=%+v err=%v", findings, err)
+			}
+		})
+	}
+}
+
+func TestSessionFixation_AuthRefusalDoesNotJudgeSession(t *testing.T) {
+	for _, tc := range []struct {
+		response string
+		reason   string
+	}{
+		{"followup-401", "follow-up call"},
+		{"followup-403", "follow-up call"},
+		{"followup-rpc-auth", "follow-up call"},
+		{"followup-404", ""},
+		{"followup-session-error", ""},
+		{"control-401", "never-initialized control"},
+		{"control-403", "never-initialized control"},
+		{"control-rpc-auth", "never-initialized control"},
+	} {
+		t.Run(tc.response, func(t *testing.T) {
+			srv := fixationServer(t, "fixable:"+tc.response)
+			defer srv.Close()
+			bb := attack.NewBlackboard()
+			defer bb.Close()
+			opts := testOpts()
+			opts.Token = "operator-token"
+			findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+				ExecuteChained(context.Background(), srv.URL, opts, bb)
+			if strings.HasPrefix(tc.response, "control-") {
+				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit ||
+					findings[0].Severity != "high" {
+					t.Fatalf("same-credential control refusal must confirm: findings=%+v err=%v", findings, err)
+				}
+				if _, ok := bb.First(attack.ArtifactSession); !ok {
+					t.Fatal("confirmed session was not published")
+				}
+				return
+			} else if tc.reason != "" {
+				if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("unobserved session acceptance: findings=%+v err=%v", findings, err)
+				}
+			} else if err != nil || len(findings) != 0 {
+				t.Fatalf("explicit session refusal must be clean: findings=%+v err=%v", findings, err)
+			}
+			if _, ok := bb.First(attack.ArtifactSession); ok {
+				t.Fatal("unconfirmed session must not be published")
 			}
 		})
 	}
 }
 
 func TestSessionFixation_UnjudgedCrossPrincipal(t *testing.T) {
-	for _, mode := range []string{"cross-principal-502", "cross-principal-plain-200"} {
+	for _, mode := range []string{"cross-principal-502", "cross-principal-plain-200", "cross-principal-empty-result"} {
 		t.Run(mode, func(t *testing.T) {
 			srv := fixationServer(t, mode)
 			defer srv.Close()
@@ -368,7 +490,8 @@ func TestSessionFixation_UnjudgedCrossPrincipal(t *testing.T) {
 			if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) {
 				t.Fatalf("want partial fixation finding, got findings=%+v err=%v", findings, err)
 			}
-			if len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): unobserved") {
+			if findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" ||
+				len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): unobserved") {
 				t.Fatalf("cross-principal borrow was not established: %+v", findings[0])
 			}
 		})
@@ -376,18 +499,23 @@ func TestSessionFixation_UnjudgedCrossPrincipal(t *testing.T) {
 }
 
 func TestSessionFixation_RefusedCrossPrincipal(t *testing.T) {
-	srv := fixationServer(t, "cross-principal-refused")
-	defer srv.Close()
+	for _, status := range []string{"401", "403", "rpc-auth", "rpc-auth-400"} {
+		t.Run(status, func(t *testing.T) {
+			srv := fixationServer(t, "cross-principal-refused:"+status)
+			defer srv.Close()
 
-	opts := testOpts()
-	opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
-	findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
-		Execute(context.Background(), srv.URL, opts)
-	if err != nil || len(findings) != 1 {
-		t.Fatalf("want fixation finding with refused cross-principal check, got findings=%+v err=%v", findings, err)
-	}
-	if len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): refused") {
-		t.Fatalf("cross-principal refusal was not recorded: %+v", findings[0])
+			opts := testOpts()
+			opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
+			findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+				Execute(context.Background(), srv.URL, opts)
+			if err != nil || len(findings) != 1 {
+				t.Fatalf("want fixation finding with refused cross-principal check, got findings=%+v err=%v", findings, err)
+			}
+			if findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" ||
+				len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): refused") {
+				t.Fatalf("cross-principal refusal was not recorded: %+v", findings[0])
+			}
+		})
 	}
 }
 
@@ -447,5 +575,248 @@ func TestSessionFixation_ClosesPublishedSessionAfterChaining(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSessionFixation_IncompleteControlNeedsEcho(t *testing.T) {
+	type controlCase struct {
+		status  int
+		message string
+	}
+	cases := []controlCase{{200, ""}, {429, ""}, {503, ""}, {-32603, ""}}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			for _, status := range []int{200, 400} {
+				cases = append(cases, controlCase{status, auth.message})
+			}
+		}
+	}
+	for _, mode := range []string{"fixable", "sessionless"} {
+		for _, tc := range cases {
+			status := tc.status
+			t.Run(fmt.Sprintf("%s/%d/%s", mode, status, tc.message), func(t *testing.T) {
+				base := fixationServer(t, mode)
+				defer base.Close()
+				chosen := ""
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					sid := r.Header.Get("Mcp-Session-Id")
+					if req["method"] == "initialize" && sid != "" {
+						chosen = sid
+					}
+					if req["method"] != "tools/list" || sid == chosen {
+						return false
+					}
+					if tc.message != "" {
+						writeSessionError(w, status, -32000, req["id"], tc.message)
+						return true
+					}
+					if status == -32603 {
+						writeSessionError(w, http.StatusOK, -32603, req["id"], "tool registry not initialized")
+						return true
+					}
+					w.WriteHeader(status)
+					if status == 200 {
+						_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req["id"], "result": nil})
+					}
+					return true
+				})
+				defer srv.Close()
+				bb := attack.NewBlackboard()
+				defer bb.Close()
+				findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+					ExecuteChained(context.Background(), srv.URL, testOpts(), bb)
+				if mode == "fixable" {
+					assertSessionRisk(t, findings, err, "never-initialized control")
+				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("no echo means no suspicious observation: findings=%+v err=%v", findings, err)
+				}
+				if _, ok := bb.First(attack.ArtifactSession); ok {
+					t.Fatal("unfinished control must not publish a session")
+				}
+			})
+		}
+	}
+}
+
+func TestSessionFixation_SessionRefusalResponses(t *testing.T) {
+	for _, stage := range []string{"initialize", "followup", "control"} {
+		for _, tc := range []struct {
+			name    string
+			status  int
+			code    int
+			id      interface{}
+			message string
+			refused bool
+		}{
+			{"python-missing", 400, -32600, "server-error", "Bad Request: Missing session ID", true},
+			{"typescript-uninitialized", 400, -32000, nil, "Bad Request: Server not initialized", true},
+			{"typescript-header", 400, -32000, nil, "Bad Request: Mcp-Session-Id header is required", true},
+			{"other-id", 400, -32600, "other-error", "Bad Request: Missing session ID", false},
+			{"matching", 400, -32000, "match", "Unknown session", true},
+			{"session-timed-out", 200, -32000, "match", "Session not found or timed out", true},
+			{"invalid-session-timed-out", 400, -32000, "match", "Invalid session: session timed out", true},
+			{"session-timed-out-internal", 200, -32603, "match", "Invalid session: session timed out", false},
+			{"null-id", 400, -32000, nil, "Unknown session", true},
+			{"missing-id", 400, -32000, "omit", "Unknown session", true},
+			{"null-id-200", 200, -32000, nil, "Session is not initialized", true},
+			{"wrong-id", 400, -32000, 99, "Unknown session", false},
+			{"wrong-id-200", 200, -32000, 99, "Unknown session", false},
+			{"internal-error", 200, -32603, "match", "Session not initialized", false},
+			{"not-found-internal", 404, -32603, "match", "Internal error", true},
+			{"not-found-auth-outage", 404, -32603, "match", "Authorization service unavailable", true},
+			{"backend-error", 400, -32000, "match", "tool registry not initialized", false},
+			{"timeout", 408, -32000, "match", "Unknown session", false},
+			{"rate-limit", 429, -32000, "match", "Unknown session", false},
+			{"server-error", 503, -32000, "match", "Unknown session", false},
+		} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				base := fixationServer(t, "fixable")
+				defer base.Close()
+				chosen := ""
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					sid := r.Header.Get("Mcp-Session-Id")
+					if req["method"] == "initialize" && sid != "" {
+						chosen = sid
+					}
+					if (stage != "initialize" || req["method"] != "initialize" || sid == "") &&
+						(stage != "followup" || req["method"] != "tools/list" || sid != chosen) &&
+						(stage != "control" || req["method"] != "tools/list" || sid == chosen) {
+						return false
+					}
+					id := tc.id
+					if id == "match" {
+						id = req["id"]
+					}
+					body := map[string]interface{}{
+						"jsonrpc": "2.0", "id": id,
+						"error": map[string]interface{}{"code": tc.code, "message": tc.message},
+					}
+					if id == "omit" {
+						delete(body, "id")
+					}
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(body)
+					return true
+				})
+				defer srv.Close()
+				bb := attack.NewBlackboard()
+				defer bb.Close()
+				findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+					ExecuteChained(context.Background(), srv.URL, testOpts(), bb)
+				confirmed := stage == "control" && tc.refused
+				if confirmed {
+					if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+						t.Fatalf("completed refusal must confirm: findings=%+v err=%v", findings, err)
+					}
+				} else if tc.refused {
+					if err != nil || len(findings) != 0 {
+						t.Fatalf("refused chosen session must be clean: findings=%+v err=%v", findings, err)
+					}
+				} else if stage == "control" {
+					assertSessionRisk(t, findings, err, "never-initialized control")
+				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("unjudged response must stay incomplete: findings=%+v err=%v", findings, err)
+				}
+				if _, ok := bb.First(attack.ArtifactSession); ok != confirmed {
+					t.Fatalf("session publication = %v, want %v", ok, confirmed)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionFixation_InternalCrossPrincipalIsInconclusive(t *testing.T) {
+	type errorCase struct {
+		code    int
+		message string
+	}
+	cases := []errorCase{
+		{-32603, "Authorization service unavailable"},
+		{-32603, "Permission denied"},
+	}
+	for _, auth := range sessionAuthRefusalCases {
+		if !auth.refused {
+			cases = append(cases, errorCase{-32000, auth.message})
+		}
+	}
+	for _, tc := range cases {
+		for _, status := range []int{400, 200, 401, 403, 404} {
+			t.Run(fmt.Sprintf("%d/%d/%s", status, tc.code, tc.message), func(t *testing.T) {
+				base := fixationServer(t, "fixable")
+				defer base.Close()
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					if req["method"] != "tools/list" || r.Header.Get("Authorization") != "Bearer victim-token" {
+						return false
+					}
+					writeSessionError(w, status, tc.code, req["id"], tc.message)
+					return true
+				})
+				defer srv.Close()
+				opts := testOpts()
+				opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
+				findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).Execute(context.Background(), srv.URL, opts)
+				outcome := "unobserved"
+				if status == 401 || status == 403 || status == 404 && tc.code != -32603 {
+					outcome = "refused"
+					if err != nil {
+						t.Fatalf("HTTP auth denial must complete the borrow check: %v", err)
+					}
+				} else if !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("internal cross-principal error must stay inconclusive: %v", err)
+				}
+				if len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" ||
+					len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): "+outcome) {
+					t.Fatalf("base fixation finding must retain the borrow outcome: %+v", findings)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionFixation_CrossPrincipalAuthMustMatch(t *testing.T) {
+	base := fixationServer(t, "fixable")
+	defer base.Close()
+	srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+		if req["method"] != "tools/list" || r.Header.Get("Authorization") != "Bearer victim-token" {
+			return false
+		}
+		writeSessionError(w, http.StatusOK, -32001, 99, "Permission denied")
+		return true
+	})
+	defer srv.Close()
+	opts := testOpts()
+	opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
+	findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).Execute(context.Background(), srv.URL, opts)
+	if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) ||
+		!strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): unobserved") {
+		t.Fatalf("mismatched auth error is not a completed denial: findings=%+v err=%v", findings, err)
+	}
+}
+
+func TestSessionFixation_PlainTextInitializeRefusal(t *testing.T) {
+	base := fixationServer(t, "fixable")
+	defer base.Close()
+	seededCalls := 0
+	srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+		if !strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "batesian-fixed-") || r.Method == http.MethodDelete {
+			return false
+		}
+		seededCalls++
+		if req["method"] != "initialize" {
+			t.Errorf("refused initialize must stop before %v", req["method"])
+		}
+		http.Error(w, "No valid session ID provided", http.StatusBadRequest)
+		return true
+	})
+	defer srv.Close()
+	bb := attack.NewBlackboard()
+	defer bb.Close()
+	findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
+		ExecuteChained(context.Background(), srv.URL, testOpts(), bb)
+	if err != nil || len(findings) != 0 || seededCalls != 1 {
+		t.Fatalf("plain-text refusal must be clean: findings=%+v err=%v calls=%d", findings, err, seededCalls)
+	}
+	if _, ok := bb.First(attack.ArtifactSession); ok {
+		t.Fatal("refused session must not be published")
 	}
 }

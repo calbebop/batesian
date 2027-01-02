@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
 )
@@ -48,7 +49,15 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 	// saying "could not reach a testable endpoint" about a server that answered and
 	// refused it sends the operator to the wrong place.
 	var observed initObservation
-	var missingAnonSession string
+	// The first failed check at an endpoint whose credentialed handshake worked. A
+	// later candidate's result must not hide it.
+	var incomplete string
+	var partial []attack.Finding
+	unfinished := func(format, ep string) {
+		if incomplete == "" {
+			incomplete = fmt.Sprintf(format, ep)
+		}
+	}
 	findings, err := probeCandidates(vars.BaseURL, func(ep string) ([]attack.Finding, bool) {
 		// Step 1: handshake with the credential and capture the session id.
 		session, ok, resp := e.initialize(ctx, client, ep, authed)
@@ -65,19 +74,20 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			return nil, true
 		}
 		if !e.initialized(ctx, client, ep, session, authed) {
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-				"the credentialed initialized notification at %s did not complete", ep)})
+			unfinished(
+				"the credentialed initialized notification at %s did not complete", ep)
 			return nil, false
 		}
 
 		// Step 2: the session must actually work when presented with the credential,
 		// or there is nothing to strip.
-		if v := e.toolsList(ctx, client, ep, session, authed, listAuthOnly); v != accessGranted {
+		v, baseline := e.toolsList(ctx, client, ep, session, authed, listAuthOnly)
+		if v != accessGranted {
 			if v == accessUndetermined {
-				observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
+				unfinished(
 					"the credentialled call presenting the server's own session id at %s returned "+
-						"neither a result nor a refusal, so the session was never shown to work and "+
-						"there was nothing to strip", ep)})
+						"neither a tool listing nor a refusal, so the session was never shown to work and "+
+						"there was nothing to strip", ep)
 				return nil, false
 			}
 			// accessRefused: the credentialed call was refused. The premise that
@@ -85,9 +95,9 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			// session-only test could not run. Reporting clean here claimed the
 			// server was tested when it was not; the operator's credential may
 			// simply be stale or lack the right scope for this surface.
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
+			unfinished(
 				"the credentialed tools/list at %s was refused, so the credential was "+
-					"never shown to work and the session-only test could not run", ep)})
+					"never shown to work and the session-only test could not run", ep)
 			return nil, false
 		}
 
@@ -114,23 +124,24 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		if anonOK {
 			anonSession = s
 			if anonSession.SessionID == "" {
-				missingAnonSession = fmt.Sprintf("the anonymous handshake at %s issued no session id, "+
+				unfinished("the anonymous handshake at %s issued no session id, "+
 					"so the authentication control could not be compared", ep)
 				return nil, false
 			}
 			if !e.initialized(ctx, client, ep, anonSession, nil) {
-				observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-					"the anonymous initialized notification at %s did not complete", ep)})
+				unfinished(
+					"the anonymous initialized notification at %s did not complete", ep)
 				return nil, false
 			}
-			switch e.toolsList(ctx, client, ep, anonSession, nil, listAuthOnly) {
+			v, _ := e.toolsList(ctx, client, ep, anonSession, nil, listAnonymousAuth)
+			switch v {
 			case accessGranted:
 				// Anonymous list access does not prove session-based authentication.
 				return nil, true
 			case accessUndetermined:
-				observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-					"the anonymous-session control at %s returned neither a result nor a refusal, so "+
-						"whether this server authorizes anything could not be established", ep)})
+				unfinished(
+					"the anonymous-session control at %s returned neither a tool listing nor a refusal, so "+
+						"whether this server authorizes anything could not be established", ep)
 				return nil, false
 			}
 			// The anonymous session was refused while the credentialed one was
@@ -139,25 +150,29 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			// control below: both ids were minted by this server, and the only
 			// difference between them is the credential presented when they were
 			// opened.
-		} else if classifyAuthAccess(anonResp, nil, 1) != accessRefused {
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-				"the anonymous initialize control at %s returned neither a result nor an authorization refusal, so whether this server enforces authorization could not be established", ep)})
+		} else if !sessionAuthRefusal(anonResp, 1) {
+			unfinished(
+				"the anonymous initialize control at %s returned neither a matching result nor an authorization refusal, so whether this server enforces authorization could not be established", ep)
 			return nil, false
 		}
 
 		// Step 4: control. No session, no credential. A server that answers this is
 		// open on the surface under test, so a later success cannot be attributed to
 		// the session id.
+		var controlIncomplete string
 		noSession := session
 		noSession.SessionID = ""
-		switch e.toolsList(ctx, client, ep, noSession, nil, listAnyError) {
+		v, _ = e.toolsList(ctx, client, ep, noSession, nil, listSessionOrAuth)
+		switch v {
 		case accessGranted:
 			return nil, true
+		case accessUnknownError:
+			controlIncomplete = "the no-session no-credential control at %s returned an unrecognized error"
 		case accessUndetermined:
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-				"the no-session no-credential control at %s returned neither a result nor a "+
+			unfinished(
+				"the no-session no-credential control at %s returned neither a tool listing nor a "+
 					"refusal, so whether this surface is simply open could not be established",
-				ep)})
+				ep)
 			return nil, false
 		}
 
@@ -167,32 +182,51 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		bogus := "batesian-never-issued-" + vars.RandID
 		bogusSession := session
 		bogusSession.SessionID = bogus
-		switch e.toolsList(ctx, client, ep, bogusSession, nil, listAnyError) {
+		v, _ = e.toolsList(ctx, client, ep, bogusSession, nil, listSessionOrAuth)
+		switch v {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
-				"the never-issued session-id control at %s returned neither a result nor a refusal, "+
-					"so whether the server accepts any session id could not be established", ep)})
-			return nil, false
+			if controlIncomplete == "" {
+				controlIncomplete = "the never-issued session-id control at %s returned neither a tool listing nor a refusal, " +
+					"so whether the server accepts any session id could not be established"
+			}
 		}
 
 		// Step 6: the real session id, no credential.
-		switch e.toolsList(ctx, client, ep, session, nil, listAuthOnly) {
+		v, stripped := e.toolsList(ctx, client, ep, session, nil, listAuthOnly)
+		switch v {
 		case accessRefused:
 			return nil, true // the session carries no authority: secure
 		case accessUndetermined:
-			observed.observe(initObservation{rankStatusOnly, fmt.Sprintf(
+			if controlIncomplete != "" {
+				unfinished(controlIncomplete, ep)
+			}
+			unfinished(
 				"the credential-stripped call presenting the real session id at %s returned neither "+
-					"a result nor a refusal, so whether the session alone authorizes was never "+
-					"observed", ep)})
+					"a tool listing nor a refusal, so whether the session alone authorizes was never "+
+					"observed", ep)
+			return nil, false
+		}
+
+		if controlIncomplete == "" && !sameToolListing(baseline, stripped) {
+			controlIncomplete = "the credential-stripped listing at %s did not match the credentialed listing or first page"
+		}
+		if controlIncomplete != "" {
+			unfinished(controlIncomplete, ep)
+			if len(partial) == 0 {
+				partial = append(partial, incompleteSessionFinding(e.rule, ep,
+					"tools/list with the issued session and no credential returned a tool listing",
+					fmt.Sprintf(controlIncomplete, ep)))
+			}
 			return nil, false
 		}
 
 		return []attack.Finding{e.finding(ep, anonSession.SessionID)}, true
 	})
-	if len(findings) == 0 && missingAnonSession != "" {
-		return nil, fmt.Errorf("%w: %s", attack.ErrInconclusive, missingAnonSession)
+	findings = append(partial, findings...)
+	if incomplete != "" {
+		return findings, fmt.Errorf("%w: %s", attack.ErrInconclusive, incomplete)
 	}
 	if errors.Is(err, attack.ErrInconclusive) && observed.rank > rankNothing {
 		return nil, inconclusive(handshakeRefusal{observed.reason})
@@ -215,6 +249,8 @@ func credentialFor(opts attack.Options) string {
 // which is empty when the server assigns none.
 // The response is returned alongside the verdict so a walk that established no
 // session can say why. It is nil when nothing answered.
+// Implementation metadata is not an access oracle. The subsequent notification
+// and tools/list calls establish whether the issued session actually works.
 func (e *SessionAsCredentialExecutor) initialize(ctx context.Context, client *attack.HTTPClient,
 	endpoint string, headers map[string]string) (session mcpSession, ok bool, resp *attack.Response) {
 	resp, err := client.POST(ctx, endpoint, headers, map[string]interface{}{
@@ -253,14 +289,15 @@ func (e *SessionAsCredentialExecutor) initialized(ctx context.Context, client *a
 type listVerdictMode int
 
 const (
-	listAnyError listVerdictMode = iota
+	listSessionOrAuth listVerdictMode = iota
 	listAuthOnly
+	listAnonymousAuth
 )
 
-// toolsList checks a result, an explicit auth refusal, or any error for the
-// no-session and never-issued-session controls.
+// toolsList checks for a tool listing or an explicit auth refusal. The no-session
+// and never-issued-session controls also accept explicit session refusals.
 func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *attack.HTTPClient,
-	endpoint string, session mcpSession, headers map[string]string, mode listVerdictMode) accessVerdict {
+	endpoint string, session mcpSession, headers map[string]string, mode listVerdictMode) (accessVerdict, map[string]interface{}) {
 	h := session.header()
 	if h == nil {
 		h = map[string]string{}
@@ -274,17 +311,57 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 		"method":  "tools/list",
 		"params":  map[string]interface{}{},
 	})
-	if mode == listAuthOnly {
-		return classifyAuthAccess(resp, err, 2)
+	if err != nil || resp == nil {
+		return accessUndetermined, nil
 	}
-	// The no-session and never-issued-session controls only need to show that
-	// the request was rejected. A transport failure cannot establish that.
-	verdict := classifyAccess(resp, err, 2)
-	// A bodyless 404 rejects a missing or never-issued session at this endpoint.
-	if verdict == accessUndetermined && resp != nil && resp.StatusCode == http.StatusNotFound {
-		return accessRefused
+	body, _ := parseResponseBody(resp.Body)
+	if mode == listAuthOnly || mode == listAnonymousAuth {
+		// Anonymous handler refusals may use the SDK's internal-error code.
+		if mode != listAnonymousAuth && sessionInternalFailure(resp) {
+			return accessUndetermined, nil
+		}
+		if sessionAuthRefusal(resp, 2) {
+			return accessRefused, nil
+		}
+		if resp.IsSuccess() && matchesRPCID(body, 2) && validRPCResult(body) && hasToolListing(body) {
+			return accessGranted, body
+		}
+		return accessUndetermined, nil
 	}
-	return verdict
+	// These statuses refuse access even when the body reports an internal error.
+	if resp.StatusCode == http.StatusNotFound || sessionAuthRefusal(resp, 2) ||
+		sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
+		return accessRefused, nil
+	}
+	// A matching session refusal on 4xx also takes precedence over an internal error.
+	if sessionResponseStatus(resp) && resp.StatusCode >= 400 && matchesRPCID(body, 2) &&
+		validRPCError(body) && sessionRefusalMessage(jsonRPCErrorMessage(resp.Body), true) {
+		return accessRefused, nil
+	}
+	if sessionBackendFailure(resp) {
+		return accessUndetermined, nil
+	}
+	// A failed no-session check must stop before replay.
+	if session.SessionID == "" {
+		code, _ := jsonRPCErrorCode(resp.Body)
+		if !sessionResponseStatus(resp) || code == -32603 {
+			return accessUndetermined, nil
+		}
+	}
+	// A bare 400 can reject the missing header. An unrelated error cannot.
+	if session.SessionID == "" && resp.StatusCode == http.StatusBadRequest &&
+		strings.TrimSpace(string(resp.Body)) == "" {
+		return accessRefused, nil
+	}
+	if resp.IsSuccess() && matchesRPCID(body, 2) && validRPCResult(body) && hasToolListing(body) {
+		return accessGranted, body
+	}
+	// An unknown error leaves the control uncertain, but still permits replay.
+	if session.SessionID == "" && (resp.StatusCode >= 400 && resp.StatusCode < 500 ||
+		matchesRPCID(body, 2) && validRPCError(body)) {
+		return accessUnknownError, nil
+	}
+	return accessUndetermined, nil
 }
 
 func (e *SessionAsCredentialExecutor) finding(endpoint, anonSession string) attack.Finding {
@@ -316,7 +393,8 @@ func (e *SessionAsCredentialExecutor) finding(endpoint, anonSession string) atta
 				"%s"+
 				"tools/list with no session and no credential: refused\n"+
 				"tools/list with a never-issued session id and no credential: refused\n"+
-				"tools/list with the issued session id and NO credential: answered",
+				"tools/list with the issued session id and NO credential: answered\n"+
+				"tool inventory comparison: same listing or non-empty first page (names omitted)",
 			endpoint, anonLine),
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,

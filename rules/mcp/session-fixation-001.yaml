@@ -15,21 +15,53 @@ info:
     This is a stateful, chained check that confirms the failure with a control to
     avoid false positives on servers that simply do not track sessions at all:
 
-      1. Send `initialize` carrying a client-chosen `Mcp-Session-Id` header. If
-         the server returns its OWN session id (different from the supplied one),
-         it mints server-side - secure - and no finding is raised.
+      1. Send initialize carrying a client-chosen Mcp-Session-Id header. A refusal
+         or a server-minted ID is clean. HTTP 401 or 403 rejects this initialize.
       2. Issue a follow-up call presenting the attacker-chosen id. If it is
-         rejected, the server did not adopt it - secure - no finding.
+         rejected for session reasons, no finding is raised. HTTP 401 or 403
+         alone leaves session acceptance unknown.
       3. Control: issue the same call presenting a DIFFERENT, never-initialized
-         random id. A spec-compliant server rejects it (404). If this is ALSO
+         random id. HTTP 401 or 403 counts here because the same credential
+         already worked with the chosen ID. A 404 also rejects it. If this is ALSO
          accepted, the server enforces no sessions at all (a different posture,
          not fixation) and the finding is suppressed.
       4. A finding is confirmed only when the attacker-chosen id is accepted as a
          live session WHILE an un-initialized id is rejected - proving the server
          does enforce sessions yet trusted a client-supplied identifier.
 
-    When two principals are configured, the rule additionally shows a second
-    principal borrowing the pre-seeded session, with hop-by-hop provenance.
+    Both ids use the same prefix, length, and character format, with independent
+    random suffixes. Header format checks must not decide the comparison.
+
+    A call counts as accepted only when its matching result carries a tools
+    array. An empty array is valid. A null result or {} leaves the check incomplete.
+    HTTP 404 or an explicit session error rejects a session. HTTP 404 takes
+    precedence over -32603 on the first follow-up and never-initialized control.
+    A JSON-RPC session
+    refusal must match the request ID or have a null, missing, or exact
+    "server-error" ID. Other mismatched IDs do not count. Initialize and the
+    never-initialized control also accept a plain text session refusal of at most
+    512 bytes on 4xx. This includes HTTP 400 "No valid session ID provided" at
+    initialize. HTTP 408, HTTP 429, HTTP 5xx, and JSON-RPC errors with code -32603
+    alone do not establish a session refusal. "Server not initialized" counts on 4xx.
+    Without HTTP 401 or 403, a matching JSON-RPC auth error must clearly refuse the
+    request, such as "Unauthorized", "Permission denied", or "Token required". Auth
+    terms or "Token expired" alone leave the check uncertain. A refusal that cites a
+    service failure, connection error, timeout, HTTP 5xx code, or rate limit also
+    leaves it uncertain.
+    HTTP 401 and 403 still count where auth refusals are accepted.
+
+    If initialize echoed the chosen ID and the follow-up worked, an unfinished
+    never-initialized control yields a medium risk indicator and inconclusive.
+    Without that echo, an unfinished control yields inconclusive alone. An echo
+    alone or an unjudged follow-up also yields inconclusive without a finding.
+    Indicators need manual verification. Unconfirmed sessions are not published
+    for later rules.
+
+    With a second principal, the rule checks whether it can borrow the session.
+    HTTP auth refusals and matching clear JSON-RPC auth refusals other than -32603
+    complete a denial.
+    Accepted borrows add a provenance hop. An unfinished borrow leaves the base
+    fixation finding confirmed, but returns inconclusive for the borrow.
 
     Currency: the Mcp-Session-Id mechanism is normative in revisions 2025-03-26
     through 2025-11-25; the 2026-07-28 revision removes protocol-level sessions, so

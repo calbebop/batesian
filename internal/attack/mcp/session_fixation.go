@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -63,7 +64,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	client := attack.NewHTTPClient(opts, vars)
 
 	fixed := "batesian-fixed-" + vars.RandID
-	unseeded := "batesian-unseeded-" + vars.RandID
+	unseeded := "batesian-fixed-" + attack.NewVars(target, opts.OOBListenerURL).RandID
 
 	// Reachability is established with an ordinary handshake, separately from
 	// the attack. A server that refuses the seeded id at initialize is the
@@ -104,6 +105,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	if seeded.SessionID != "" && seeded.SessionID != fixed {
 		return nil, nil
 	}
+	echoed := seeded.SessionID == fixed
 	seeded.SessionID = fixed
 
 	initialized, initErr := client.POST(ctx, ep, seeded.header(), map[string]interface{}{
@@ -120,13 +122,12 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	}
 
 	// Step 2: present the attacker-chosen id on a follow-up call.
-	switch e.sessionAccepted(ctx, client, seeded, nil) {
+	switch e.sessionAccepted(ctx, client, seeded, nil, false, false) {
 	case accessRefused:
 		return nil, nil // server did not adopt the pre-seeded id - secure
 	case accessUndetermined:
-		return nil, fmt.Errorf("%w: the follow-up call presenting the client-chosen session id at %s "+
-			"returned neither a result nor a refusal, so whether the server adopted it was never "+
-			"observed", attack.ErrInconclusive, ep)
+		reason := "the follow-up call presenting the client-chosen session id returned neither a tool listing nor a session refusal"
+		return nil, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
 	}
 
 	// Step 3 (control): a never-initialized random id. A spec-compliant server
@@ -134,14 +135,17 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	// all - not fixation - so suppress.
 	unissued := seeded
 	unissued.SessionID = unseeded
-	switch e.sessionAccepted(ctx, client, unissued, nil) {
+	switch e.sessionAccepted(ctx, client, unissued, nil, true, false) {
 	case accessGranted:
 		return nil, nil
 	case accessUndetermined:
-		return nil, fmt.Errorf("%w: the never-initialized control id at %s returned neither a result "+
-			"nor a refusal, so whether this server enforces sessions at all could not be established, "+
-			"and without that a client-chosen id being accepted proves nothing",
-			attack.ErrInconclusive, ep)
+		reason := "the never-initialized control returned neither a tool listing nor a session refusal"
+		if !echoed {
+			return nil, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
+		}
+		finding := incompleteSessionFinding(e.rule, ep,
+			"tools/list with the client-chosen session id returned a tool listing", reason)
+		return []attack.Finding{finding}, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
 	}
 
 	// Confirmed: sessions ARE enforced (unseeded id rejected) yet the server
@@ -163,7 +167,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 		o := opts
 		o.Token = p.Token
 		pClient := attack.NewHTTPClient(o, vars)
-		switch e.sessionAccepted(ctx, pClient, seeded, p.Headers) {
+		switch e.sessionAccepted(ctx, pClient, seeded, p.Headers, true, true) {
 		case accessGranted:
 			crossPrincipal = p.Name
 			chain = append(chain, attack.ChainStep{
@@ -211,7 +215,8 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	}
 	if !resp.IsSuccess() || !initializeSucceeded(resp.Body) {
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || sessionRefusalError(resp.Body) {
+			resp.StatusCode == http.StatusForbidden ||
+			sessionRefusalResponse(resp, 1) || sessionPlainTextRefusal(resp) {
 			return session, accessRefused
 		}
 		return session, accessUndetermined
@@ -219,6 +224,7 @@ func (e *SessionFixationExecutor) initWithSession(ctx context.Context, client *a
 	return session, accessGranted
 }
 
+// Keep the principal rule's existing refusal semantics.
 func sessionRefusalError(body []byte) bool {
 	if _, ok := jsonRPCErrorCode(body); !ok {
 		return false
@@ -229,10 +235,113 @@ func sessionRefusalError(body []byte) bool {
 		strings.Contains(message, "no valid session") || strings.Contains(message, "not initialized")
 }
 
+func sessionRefusalMessage(message string, allowServer bool) bool {
+	message = strings.ToLower(strings.TrimSpace(message))
+	if allowServer && strings.TrimPrefix(message, "bad request: ") == "server not initialized" {
+		return true
+	}
+	return strings.Contains(message, "invalid session") || strings.Contains(message, "unknown session") ||
+		strings.Contains(message, "unrecognized session") || strings.Contains(message, "session not found") ||
+		strings.Contains(message, "no valid session") || strings.Contains(message, "session not initialized") ||
+		strings.Contains(message, "session is not initialized") || strings.Contains(message, "missing session id") ||
+		strings.Contains(message, "mcp-session-id header is required") ||
+		strings.Contains(message, "session id is required") || strings.Contains(message, "mcp-session-id header is missing") ||
+		strings.Contains(message, "session does not exist") ||
+		strings.Contains(message, "missing mcp-session-id") || strings.Contains(message, "session id required") ||
+		strings.Contains(message, "is invalid during session initialization") ||
+		strings.Contains(message, "a new session can only be created by an initialize request")
+}
+
+// Session refusals also accept the Python SDK's fixed "server-error" ID.
+func sessionRefusalResponse(resp *attack.Response, expectedID int) bool {
+	if !sessionResponseStatus(resp) {
+		return false
+	}
+	if code, ok := jsonRPCErrorCode(resp.Body); !ok || code == -32603 {
+		return false
+	}
+	if !sessionRefusalMessage(jsonRPCErrorMessage(resp.Body), resp.StatusCode >= 400) {
+		return false
+	}
+	body, ok := parseResponseBody(resp.Body)
+	if !ok || body["id"] != nil && !matchesRPCID(body, expectedID) && !matchesRPCStringID(body, "server-error") {
+		return false
+	}
+	if _, exists := body["id"]; !exists {
+		body["id"] = nil
+	}
+	return validRPCError(body)
+}
+
+// Plain text counts only for short session refusals.
+func sessionPlainTextRefusal(resp *attack.Response) bool {
+	if !sessionResponseStatus(resp) || resp.StatusCode < 400 || len(resp.Body) > 512 {
+		return false
+	}
+	contentType, _, _ := strings.Cut(resp.Headers.Get("Content-Type"), ";")
+	if contentType != "" && !strings.EqualFold(strings.TrimSpace(contentType), "text/plain") {
+		return false
+	}
+	message := strings.TrimSpace(string(resp.Body))
+	if strings.ContainsAny(message, "{}[]<>\r\n\"") {
+		return false
+	}
+	return sessionRefusalMessage(message, true)
+}
+
+// sessionResponseStatus excludes timeouts, rate limits, and server failures.
+func sessionResponseStatus(resp *attack.Response) bool {
+	return resp.IsSuccess() || resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
+}
+
+// Internal errors cannot establish a denial in the replay or fixation checks.
+// Explicit HTTP authentication denials take precedence.
+func sessionInternalFailure(resp *attack.Response) bool {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return false
+	}
+	code, _ := jsonRPCErrorCode(resp.Body)
+	return code == -32603
+}
+
+var sessionTechnicalFailure = regexp.MustCompile(`(?i)\b(unavailable|unreachable|not reachable|not responding|timed out|timeout|` +
+	`(could not|cannot|unable to) (be reached|reach)|connection (error|failed|failure|refused|reset|closed)|` +
+	`(backend|service|server|system|provider) (failed|failure|error|is down|down)|5[0-9]{2}|rate[ -]?limit(ed|s|ing)?)\b`)
+
+// Backend failures are not credential refusals, whatever the RPC code.
+func sessionBackendFailure(resp *attack.Response) bool {
+	if resp == nil || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return false
+	}
+	return sessionTechnicalFailure.MatchString(strings.Join(strings.Fields(jsonRPCErrorMessage(resp.Body)), " "))
+}
+
+var sessionClearAuthRefusal = regexp.MustCompile(`(?i)\b(unauthorized|unauthenticated|not (authorized|authenticated)|` +
+	`(authentication|authorization) (required|failed)|login required|forbidden|permission denied|access denied|` +
+	`(invalid|missing) (bearer )?(tokens?|credentials?|api[ -]?keys?)|missing authorization header|` +
+	`(tokens?|credentials?|api[ -]?keys?) (is |are )?required|requires? (a |an )?(valid )?(bearer )?(tokens?|credentials?|api[ -]?keys?))\b`)
+
+// Without an HTTP denial, a matching auth error must clearly refuse the request.
+// Auth terminology or an expired token alone does not establish a denial.
+func sessionAuthRefusal(resp *attack.Response, expectedID int) bool {
+	if resp == nil {
+		return false
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return true
+	}
+	body, ok := parseResponseBody(resp.Body)
+	message := strings.Join(strings.Fields(jsonRPCErrorMessage(resp.Body)), " ")
+	return sessionResponseStatus(resp) && ok && matchesRPCID(body, expectedID) && validRPCError(body) &&
+		sessionClearAuthRefusal.MatchString(message) && !sessionBackendFailure(resp)
+}
+
 // sessionAccepted reports whether a follow-up call presenting sessionID is
 // accepted as a valid session. An unrecognized session yields HTTP 404. A 2xx
-// response needs a matching JSON-RPC result; an unrelated error proves nothing.
-func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *attack.HTTPClient, session mcpSession, extraHeaders map[string]string) accessVerdict {
+// response needs a matching tool listing; an empty result or an unrelated error
+// proves nothing.
+func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *attack.HTTPClient, session mcpSession, extraHeaders map[string]string, allowAuthRefusal, crossPrincipal bool) accessVerdict {
 	headers := session.header()
 	for k, v := range extraHeaders {
 		headers[k] = v
@@ -246,29 +355,24 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 	if err != nil || resp == nil {
 		return accessUndetermined
 	}
-	response, parsed := parseResponseBody(resp.Body)
-	matched := parsed && matchesRPCID(response, 2)
-	sessionRefusal := sessionRefusalError(resp.Body)
-	if !resp.IsSuccess() {
-		// 404 is the shape the transport prescribes for an unknown session; an auth
-		// status, or any status carrying a session-flavoured error, is also a real
-		// refusal. Anything else - a 429, a 502, an empty 400 - refused nothing, and
-		// grading it as a refusal is what let this rule fabricate: BOTH of its
-		// suppression controls read a non-answer as "the server enforces sessions",
-		// which is the direction that enables the finding.
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || sessionRefusal {
+	// Session checks honor HTTP 404 even with an internal-error body.
+	if resp.StatusCode == http.StatusNotFound {
+		code, _ := jsonRPCErrorCode(resp.Body)
+		if !crossPrincipal || code != -32603 {
 			return accessRefused
 		}
+	}
+	if sessionInternalFailure(resp) {
 		return accessUndetermined
 	}
-	if !matched {
-		return accessUndetermined
-	}
-	if validRPCError(response) && sessionRefusal {
+	// The control uses the credential that already worked with the chosen ID.
+	// The first follow-up cannot draw that conclusion from an auth status.
+	if sessionRefusalResponse(resp, 2) || allowAuthRefusal &&
+		(sessionAuthRefusal(resp, 2) || sessionPlainTextRefusal(resp)) {
 		return accessRefused
 	}
-	if validRPCResult(response) {
+	response, parsed := parseResponseBody(resp.Body)
+	if resp.IsSuccess() && parsed && matchesRPCID(response, 2) && validRPCResult(response) && hasToolListing(response) {
 		return accessGranted
 	}
 	return accessUndetermined

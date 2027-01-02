@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -181,6 +182,8 @@ const (
 	accessGranted
 	// accessRefused means an auth status or matching JSON-RPC error was returned.
 	accessRefused
+	// accessUnknownError means the no-session control returned an unrecognized error.
+	accessUnknownError
 )
 
 // classifyAccess requires a matching response ID, except for HTTP 401/403.
@@ -226,4 +229,74 @@ func classifyAuthAccess(resp *attack.Response, err error, expectedID int) access
 		}
 	}
 	return accessUndetermined
+}
+
+// hasToolListing reports whether a tools/list result carries a tools array. A
+// null or empty result answers the request without listing anything.
+func hasToolListing(body map[string]interface{}) bool {
+	result, _ := body["result"].(map[string]interface{})
+	_, ok := result["tools"].([]interface{})
+	return ok
+}
+
+// sameToolListing compares names in memory. It never returns server content.
+func sameToolListing(baseline, stripped map[string]interface{}) bool {
+	names := func(body map[string]interface{}) (map[string]int, bool) {
+		result, _ := body["result"].(map[string]interface{})
+		tools, ok := result["tools"].([]interface{})
+		if !ok {
+			return nil, false
+		}
+		counts := make(map[string]int, len(tools))
+		for _, item := range tools {
+			tool, _ := item.(map[string]interface{})
+			name, ok := tool["name"].(string)
+			if !ok || name == "" {
+				return nil, false
+			}
+			counts[name]++
+		}
+		return counts, true
+	}
+	// Compare only the returned page. Cursor values may differ between sessions.
+	page := func(body map[string]interface{}) (bool, bool) {
+		result, _ := body["result"].(map[string]interface{})
+		if result["nextCursor"] == nil {
+			return false, true
+		}
+		cursor, ok := result["nextCursor"].(string)
+		return cursor != "", ok
+	}
+	wantMore, wantPageOK := page(baseline)
+	gotMore, gotPageOK := page(stripped)
+	if !wantPageOK || !gotPageOK || wantMore != gotMore {
+		return false
+	}
+	want, wantOK := names(baseline)
+	got, gotOK := names(stripped)
+	if !wantOK || !gotOK || len(want) != len(got) || len(want) == 0 {
+		return false
+	}
+	for name, count := range want {
+		if got[name] != count {
+			return false
+		}
+	}
+	return true
+}
+
+// incompleteSessionFinding preserves an observation without claiming that an
+// unfinished comparison proved session-based access.
+func incompleteSessionFinding(rule attack.RuleContext, endpoint, observation, reason string) attack.Finding {
+	return attack.Finding{
+		RuleID:      rule.ID,
+		RuleName:    rule.Name,
+		Severity:    "medium",
+		Confidence:  attack.RiskIndicator,
+		Title:       "MCP session comparison incomplete",
+		Description: observation + ". " + reason + ". Manually verify session handling before treating this as an exploit.",
+		Evidence:    fmt.Sprintf("endpoint: %s\n%s\n%s", endpoint, observation, reason),
+		Remediation: rule.Remediation,
+		TargetURL:   endpoint,
+	}
 }
