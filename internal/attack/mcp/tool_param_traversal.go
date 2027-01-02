@@ -45,18 +45,17 @@ func (e *ToolParamTraversalExecutor) Execute(ctx context.Context, target string,
 		}
 		return fs, determined
 	})
-	if len(stopReasons) > 0 {
-		return findings, fmt.Errorf("%w: path probes incomplete for %s",
-			attack.ErrInconclusive, strings.Join(stopReasons, "; "))
-	}
 	if len(pending) > 0 {
 		names := make([]string, 0, len(pending))
 		for name := range pending {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return findings, fmt.Errorf("%w: approve exact tool names with --mcp-invoke-tool before traversal probes: %s",
-			attack.ErrInconclusive, strings.Join(names, ", "))
+		stopReasons = append(stopReasons, "approve exact tool names with --mcp-invoke-tool before traversal probes: "+strings.Join(names, ", "))
+	}
+	if len(stopReasons) > 0 {
+		return findings, fmt.Errorf("%w: path probes incomplete: %s",
+			attack.ErrInconclusive, strings.Join(stopReasons, "; "))
 	}
 	return findings, err
 }
@@ -105,16 +104,15 @@ func (e *ToolParamTraversalExecutor) probeSession(ctx context.Context, client *a
 		approvedCandidates = approvedCandidates[:traversalCaps]
 	}
 	for _, cand := range approvedCandidates {
-		f, reason, hadRejectedPayload := e.probeTool(ctx, client, session, randID, cand)
-		if reason != "" {
-			if hadRejectedPayload {
-				incomplete = append(incomplete, fmt.Sprintf("%q: %s", cand.tool, reason))
-				continue
-			}
-			return findings, false, fmt.Sprintf("%q: %s", cand.tool, reason)
-		}
+		f, reason, continueCandidates := e.probeTool(ctx, client, session, randID, cand)
 		if f != nil {
 			findings = append(findings, *f)
+		}
+		if reason != "" {
+			incomplete = append(incomplete, fmt.Sprintf("%q: %s", cand.tool, reason))
+			if !continueCandidates {
+				return findings, false, strings.Join(incomplete, "; ")
+			}
 		}
 	}
 	if len(incomplete) > 0 {
@@ -342,13 +340,17 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 	if reason != "" {
 		return nil, "baseline returned " + reason, false
 	}
-	baselinePath := leakedPath(baselineText, canary)
+	baselinePath, baselineLookup := leakedPath(baselineText, canary)
 	if !resolvedAbsolute(baselinePath) {
-		return nil, "baseline did not disclose a resolved absolute path", false
+		return nil, "baseline did not disclose a resolved absolute path", true
 	}
 
 	nextID := 11
 	var unresolved []string
+	var observation *attack.Finding
+	if !baselineLookup {
+		unresolved = append(unresolved, "baseline lookup was unclear")
+	}
 	for _, probe := range traversalPayloads(canary) {
 		text, reason, requestRejected, _ := callPathTool(ctx, client, session, nextID, cand, probe.value)
 		nextID++
@@ -357,10 +359,10 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 			continue
 		}
 		if reason != "" {
-			return nil, probe.label + " returned " + reason, false
+			return observation, probe.label + " returned " + reason, false
 		}
 
-		path := leakedPath(text, canary)
+		path, lookup := leakedPath(text, canary)
 		if !resolvedAbsolute(path) {
 			// Either nothing was disclosed, or the server merely echoed the
 			// caller's input back with its dot-dot segments intact. An echo is
@@ -373,12 +375,19 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 			unresolved = append(unresolved, probe.label+" (incompatible path style)")
 			continue
 		}
+		if !lookup || !baselineLookup {
+			unresolved = append(unresolved, probe.label+" (lookup evidence was unclear)")
+			if escaped && observation == nil {
+				observation = e.finding(session.Endpoint, cand, probe.label, false)
+			}
+			continue
+		}
 		if escaped {
-			return e.finding(session.Endpoint, cand, probe.label, baselinePath, path), "", false
+			return e.finding(session.Endpoint, cand, probe.label, true), "", false
 		}
 	}
 	if len(unresolved) > 0 {
-		return nil, "path payloads had no comparable resolution: " + strings.Join(unresolved, ", "), true
+		return observation, "path probes were incomplete: " + strings.Join(unresolved, ", "), true
 	}
 	return nil, "", false
 }
@@ -396,18 +405,17 @@ func resolvedAbsolute(p string) bool {
 	return len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
-// failedLookup matches wording that says a path was looked up and not found.
-var failedLookup = regexp.MustCompile(`(?i)\b(no such file|not exist|doesn't exist|not found|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2)\b`)
+// failedLookup recognizes common filesystem diagnostics. Other resolved paths
+// remain observations, even when their wording does not establish a lookup.
+var failedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|not exist|doesn't exist|not found|cannot be found|not be found|is not a (file|directory)|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
-// leakedPath extracts the filesystem path the server looked for when it named
-// the canary, returning empty when the canary was not mentioned. The canary is
-// unique per run, so naming it means the server echoed its own resolution -
-// exactly the disclosure this oracle reads. Naming it is not enough by itself: a
-// message refusing the path names it too, so the line must report a failed lookup.
-func leakedPath(text, canary string) string {
-	if text == "" || !strings.Contains(text, canary) {
-		return ""
-	}
+// Explicit path refusals take precedence over missing-file wording. A mere
+// mention of an allowed root, or an OS permission error, is not containment.
+var traversalRefusal = regexp.MustCompile(`(?i)\b(outside (the )?(allowed|permitted|sandbox|root)|not (in|within) (the )?(allowed|permitted)|not found in (the )?(allowed|permitted)|access denied|request refused|rejected|not allowed|not permitted|isn't permitted|escapes (the )?(sandbox|root|allowed)|must be within)\b`)
+
+// leakedPath returns a correlated path and whether its diagnostic establishes a
+// lookup. Trim diagnostics before comparing paths, including prefixed errors.
+func leakedPath(text, canary string) (string, bool) {
 	for _, line := range strings.Split(text, "\n") {
 		if !strings.Contains(line, canary) {
 			continue
@@ -422,35 +430,27 @@ func leakedPath(text, canary string) string {
 		} {
 			if i := strings.Index(trimmed, prefix); i >= 0 {
 				trimmed = strings.TrimLeft(trimmed[i+len(prefix):], " \t")
-				if strings.HasSuffix(prefix, "'") {
-					trimmed = strings.TrimSuffix(trimmed, "'")
-				} else if len(trimmed) >= 2 && trimmed[0] == '\'' && trimmed[len(trimmed)-1] == '\'' {
-					trimmed = trimmed[1 : len(trimmed)-1]
-				}
+				trimmed = strings.TrimPrefix(trimmed, "'")
 				lookupFailed = true
 				break
 			}
 		}
-		if trimmed == "" {
+		marker := strings.Index(trimmed, canary)
+		if marker < 0 || !looksLikePath(trimmed) {
 			continue
 		}
-		if !looksLikePath(trimmed) {
-			continue
-		}
-		if lookupFailed {
-			return trimmed
-		}
-		// Without a failed-lookup prefix the line may continue after the path.
-		end := strings.Index(trimmed, canary) + len(canary)
-		if i := strings.IndexAny(trimmed[end:], " \t:;,\"')"); i >= 0 {
+		end := marker + len(canary)
+		if i := strings.IndexAny(trimmed[end:], " \t:;,\"')]}("); i >= 0 {
 			trimmed = trimmed[:end+i]
 		}
-		if !failedLookup.MatchString(strings.ReplaceAll(line, trimmed, "")) {
-			continue
+		diagnostic := strings.ReplaceAll(line, trimmed, "")
+		if traversalRefusal.MatchString(diagnostic) {
+			return "", false
 		}
-		return trimmed
+		// A bare resolved path is the message used by NoSuchFileException.
+		return trimmed, lookupFailed || failedLookup.MatchString(diagnostic) || strings.TrimSpace(line) == trimmed
 	}
-	return ""
+	return "", false
 }
 
 // looksLikePath reports whether s resembles a filesystem path: absolute POSIX,
@@ -492,24 +492,29 @@ func parentDir(p string) (string, string) {
 	return path.Dir(strings.ToLower(path.Clean(strings.ReplaceAll(p, "\\", "/")))), "windows"
 }
 
-func (e *ToolParamTraversalExecutor) finding(endpoint string, cand traversalCandidate, how, baselinePath, traversalPath string) *attack.Finding {
-	return &attack.Finding{
+func (e *ToolParamTraversalExecutor) finding(endpoint string, cand traversalCandidate, how string, confirmed bool) *attack.Finding {
+	f := &attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
 		Severity:   "high",
 		Confidence: attack.ConfirmedExploit,
 		Title:      fmt.Sprintf("MCP tool %q resolves %q outside its sandbox (path traversal)", cand.tool, cand.param),
-		Description: fmt.Sprintf(
-			"tools/call for %q at %s resolved %q to %s, and the server's own error disclosed a lookup "+
-				"outside the directory the no-traversal control resolved to (%s). Path validation is "+
-				"absent, so any caller of this tool can walk out of its intended root and read files the "+
-				"server process can access. No file content was returned during the probe: both lookups "+
-				"named files that do not exist, and the escape is proven by where the server said it looked.",
-			cand.tool, endpoint, cand.param, how, baselinePath),
+		Description: "tools/call disclosed a resolved lookup outside the directory of the correlated no-traversal control. " +
+			"This establishes a path containment failure. No file contents were requested.",
 		Evidence: fmt.Sprintf(
-			"endpoint: %s\ntool: %s\nparameter: %s\nbaseline (no traversal) resolved to: %s\n%s resolved to: %s",
-			endpoint, cand.tool, cand.param, baselinePath, how, traversalPath),
+			"tool: %s\nparameter: %s\nmethod: tools/call\ncontrol: correlated no-traversal lookup\n%s: correlated lookup outside the control directory\npaths, markers and response text omitted",
+			cand.tool, cand.param, how),
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,
 	}
+	if !confirmed {
+		f.Severity = "medium"
+		f.Confidence = attack.RiskIndicator
+		f.Title = fmt.Sprintf("MCP tool %q discloses a possible path escape", cand.tool)
+		f.Description = "tools/call disclosed a correlated resolved path outside the baseline directory, but lookup evidence was unclear. Verify path containment manually."
+		f.Evidence = fmt.Sprintf(
+			"tool: %s\nparameter: %s\nmethod: tools/call\ncontrol: correlated no-traversal path\n%s: correlated path outside the control directory\nlookup comparison: incomplete\npaths, markers and response text omitted",
+			cand.tool, cand.param, how)
+	}
+	return f
 }

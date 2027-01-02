@@ -1328,23 +1328,33 @@ If a candidate lacks approval, the rule reports not tested rather than clean.
 
 **Oracle.** Servers that resolve the joined path before opening it usually say
 where they looked when it is not there; a Node ENOENT names the resolved
-absolute path. Seven requests go to each candidate parameter: a no-traversal baseline naming
+absolute path. Up to seven requests go to each candidate parameter: a baseline naming
 only the canary, then six payloads - literal absolute dot-dot, backslash,
 URL-encoded dot-dot (validate-before-decode bugs), double-encoded dot-dot
 (two decode passes), mixed separators, and drive-lettered joins. The encoding
 variants exist because canonicalization is where the real-world bypasses live:
 CVE-2026-53766 escaped symlink-aware validation through exactly the gap between
-what is checked and what the filesystem resolves. The finding fires only when a
-traversal probe discloses a **resolved** absolute lookup in a directory outside
+what is checked and what the filesystem resolves. A confirmed finding needs a
+traversal probe that discloses a **resolved** absolute lookup in a directory outside
 the baseline's own tree - the server's own resolution proves the escape with
 zero bytes read. An echo of the caller's input with its dot-dot segments intact
 is not resolution evidence and is ignored, so a chatty read-only tool is not
-accused of traversal for repeating what it was sent. A message that refuses the
-path, such as "/x is outside the allowed directory", is not a lookup either.
-Without a resolved baseline lookup, the rule stops before sending traversal
-payloads and reports the probe inconclusive. A rejected payload does not prevent later encodings
-from being tested. If any payload is rejected and none proves an escape, the
-result is not tested rather than clean.
+accused of traversal for repeating what it was sent. Explicit path refusals
+are not lookup evidence, even when they also say "not found". A completed tool
+refusal can establish containment. Mentioning an allowed root alone does not.
+Bare resolved paths and common missing-file errors remain lookup evidence.
+Trailing diagnostics are excluded from path comparisons.
+
+Without a resolved baseline path, the rule skips that parameter and continues
+with later approved candidates. The result remains inconclusive. An outside
+path with unclear lookup evidence is kept as a medium risk indicator for manual
+verification. This also applies when the baseline lookup is unclear. These
+observations return `ErrInconclusive` and survive later probe failures.
+Findings omit returned paths, probe markers, and response text.
+
+Payloads rejected with HTTP 400, 403, 404, or 422 do not prevent later encodings
+or approved candidates from being tested. If any such payload is rejected and
+none proves an escape, the result is not tested rather than clean.
 
 POSIX root paths remain contained under `/`; Windows case and slash differences
 are normalized before comparison. Quoted path components in server errors are
@@ -1357,7 +1367,7 @@ dispatch unannotated tools, and the catalog records that trade-off here rather
 than hiding it behind a clean-looking result.
 The rule tests up to eight eligible parameters per wire, in name order within
 each tool. If there are more, it keeps its findings and reports the check as
-incomplete.
+incomplete. The error also lists any tools still awaiting approval.
 
 ---
 

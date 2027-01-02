@@ -232,8 +232,8 @@ func TestTraversal_VulnerableFires(t *testing.T) {
 	if f.Confidence != attack.ConfirmedExploit || f.Severity != "high" {
 		t.Errorf("want high/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
 	}
-	if !strings.Contains(f.Evidence, sandboxRoot) {
-		t.Errorf("evidence should name the baseline root, got: %q", f.Evidence)
+	if !strings.Contains(f.Evidence, "control: correlated no-traversal lookup") {
+		t.Errorf("evidence should describe the baseline control, got: %q", f.Evidence)
 	}
 }
 
@@ -241,26 +241,34 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		message      string
+		baseline     string
 		directory    string
 		inconclusive bool
 		wantFindings int
 	}{
-		{"outside", "<PATH> is outside the allowed directory", "", false, 0},
-		{"not in allowed directory", "<PATH> is not in the allowed directory", "", false, 0},
-		{"denied", "<PATH>: access denied", "", false, 0},
-		{"refused", "<PATH>: request refused", "", false, 0},
-		{"rejected", "<PATH> was rejected by path validation", "", false, 0},
-		{"not allowed", "<PATH> is not allowed", "", false, 0},
-		{"not permitted", "<PATH> isn't permitted", "", false, 0},
-		{"escapes", "<PATH> escapes the sandbox", "", false, 0},
-		{"must be within", "<PATH> must be within the allowed directory", "", false, 0},
-		{"failed lookup", "<PATH> does not exist", "", false, 1},
-		{"failed lookup with allowed root", "<PATH> does not exist\nAllowed root: /srv/outside", "", false, 1},
-		{"ENOENT", leakTemplate, "", false, 1},
-		{"ENOENT denied directory", leakTemplate, "denied/", false, 1},
-		{"ENOENT outside directory", leakTemplate, "outside/", false, 1},
-		{"refused baseline", "<PATH> is outside the allowed directory", "", true, 0},
-		{"bare path baseline and payloads", "<PATH>", "", true, 0},
+		{"outside", "<PATH> is outside the allowed directory", "", "", false, 0},
+		{"not in allowed directory", "<PATH> is not in the allowed directory", "", "", false, 0},
+		{"denied", "<PATH>: access denied", "", "", false, 0},
+		{"refused", "<PATH>: request refused", "", "", false, 0},
+		{"rejected", "<PATH> was rejected by path validation", "", "", false, 0},
+		{"not allowed", "<PATH> is not allowed", "", "", false, 0},
+		{"not permitted", "<PATH> isn't permitted", "", "", false, 0},
+		{"escapes", "<PATH> escapes the sandbox", "", "", false, 0},
+		{"must be within", "<PATH> must be within the allowed directory", "", "", false, 0},
+		{"outside or missing", "<PATH> is outside the allowed directory or does not exist", "", "", false, 0},
+		{"not found in roots", "<PATH> was not found in the allowed directories", "", "", false, 0},
+		{"missing and denied", "<PATH>: not found in allowed roots; access denied", "", "", false, 0},
+		{"prefixed refusal", leakTemplate + "; access denied by path validation", "", "", false, 0},
+		{"unrelated lookup", "Rejected <PATH>; no such file or directory: /etc/tool-policy.json", "", "", false, 0},
+		{"unrelated lookup without refusal", "<PATH>; no such file or directory: /etc/tool-policy.json", "", "", false, 0},
+		{"failed lookup", "<PATH> does not exist", "", "", false, 1},
+		{"failed lookup with allowed root", "<PATH> does not exist\nAllowed root: /srv/outside", "", "", false, 1},
+		{"failed lookup with same-line root", "<PATH> does not exist (allowed root: /srv/notes)", "", "", false, 1},
+		{"ENOENT", leakTemplate, "", "", false, 1},
+		{"ENOENT denied directory", leakTemplate, "", "denied/", false, 1},
+		{"ENOENT outside directory", leakTemplate, "", "outside/", false, 1},
+		{"refused baseline", "<PATH> is outside the allowed directory", "<PATH> is outside the allowed directory", "", true, 0},
+		{"bare path baseline and payloads", "<PATH>", "<PATH>", "", false, 1},
 	} {
 		for _, response := range []string{"isError", "JSON-RPC error"} {
 			t.Run(tc.name+"/"+response, func(t *testing.T) {
@@ -279,7 +287,8 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 						resolved, message := "/"+tc.directory+marker, tc.message
 						if input == marker {
 							resolved = sandboxRoot + "/" + tc.directory + marker
-							if !tc.inconclusive {
+							message = tc.baseline
+							if message == "" {
 								message = leakTemplate
 							}
 						}
@@ -309,12 +318,192 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 				if len(findings) != tc.wantFindings || calls.Load() != wantCalls {
 					t.Fatalf("findings=%+v calls=%d err=%v; want %d findings, %d calls", findings, calls.Load(), err, tc.wantFindings, wantCalls)
 				}
-				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit ||
-					strings.Contains(findings[0].Evidence, "does not exist")) {
-					t.Fatalf("want confirmed lookup with only the resolved path in evidence: %+v", findings[0])
+				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high") {
+					t.Fatalf("want high confirmed lookup: %+v", findings[0])
 				}
+				assertTraversalPrivate(t, findings, err)
 			})
 		}
+	}
+}
+
+// Check every finding field and the error, not just the evidence string.
+func assertTraversalPrivate(t *testing.T, findings []attack.Finding, err error) {
+	t.Helper()
+	report, marshalErr := json.Marshal(findings)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	text := string(report) + fmt.Sprint(err)
+	for _, private := range []string{"batesian-", sandboxRoot, "/etc/tool-policy.json", "diagnostic-secret", "does not exist", "ENOENT", "Permission denied"} {
+		if strings.Contains(text, private) {
+			t.Fatalf("report contains private response data %q", private)
+		}
+	}
+}
+
+func TestTraversal_LookupWording(t *testing.T) {
+	for _, message := range []string{
+		"<PATH> is not a file", "<PATH> is not a directory",
+		"<PATH> cannot be found", "<PATH> could not be found",
+		"<PATH>: no such directory", "<PATH>: no such path",
+		"<PATH>: FileNotFoundError", "<PATH>: NoSuchFileException",
+	} {
+		for _, sameBaseline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/baseline=%t", message, sameBaseline), func(t *testing.T) {
+				var calls atomic.Int32
+				srv := &traversalServer{
+					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+					tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+					call: func(_ string, args map[string]interface{}) (string, bool, string) {
+						input, _ := args["path"].(string)
+						format := message
+						if calls.Add(1) == 1 && !sameBaseline {
+							format = leakTemplate
+						}
+						return strings.ReplaceAll(format, "<PATH>", joinLikeNaive(input)), true, ""
+					},
+				}
+				ts := httptest.NewServer(srv.handler())
+				defer ts.Close()
+				findings, err := runTraversal(t, ts)
+				if err != nil || len(findings) != 1 || calls.Load() != 2 ||
+					findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" {
+					t.Fatalf("lookup was lost: findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+				}
+				assertTraversalPrivate(t, findings, err)
+			})
+		}
+	}
+}
+
+func TestTraversal_PathDiagnosticSuffix(t *testing.T) {
+	for _, format := range []string{
+		`{"error":"ENOENT: no such file or directory, open '<PATH>'","path":"<PATH>","secret":"diagnostic-secret"}`,
+		leakTemplate + " (root: /srv/notes) diagnostic-secret",
+		leakTemplate + " (input: <INPUT>) diagnostic-secret",
+	} {
+		for _, contained := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/contained=%t", format, contained), func(t *testing.T) {
+				var calls atomic.Int32
+				srv := &traversalServer{
+					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+					tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+					call: func(_ string, args map[string]interface{}) (string, bool, string) {
+						calls.Add(1)
+						input, _ := args["path"].(string)
+						if contained && strings.Contains(input, "..") {
+							return "rejected", true, ""
+						}
+						resolved := joinLikeNaive(input)
+						text := strings.NewReplacer("<PATH>", resolved, "<INPUT>", input).Replace(format)
+						return text, true, ""
+					},
+				}
+				ts := httptest.NewServer(srv.handler())
+				defer ts.Close()
+				findings, err := runTraversal(t, ts)
+				wantFindings, wantCalls := 1, int32(2)
+				if contained {
+					wantFindings, wantCalls = 0, 7
+				}
+				if err != nil || len(findings) != wantFindings || calls.Load() != wantCalls {
+					t.Fatalf("diagnostic changed containment: findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+				}
+				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high") {
+					t.Fatalf("expected confirmed escape: %+v", findings[0])
+				}
+				assertTraversalPrivate(t, findings, err)
+			})
+		}
+	}
+}
+
+func TestTraversal_UncertainLookupRetainsObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		baseline string
+		probe    string
+		later    int
+		calls    int32
+	}{
+		{"OS permission", leakTemplate, "<PATH>: Permission denied diagnostic-secret", 0, 7},
+		{"unknown diagnostic", leakTemplate, "<PATH>: unfamiliar diagnostic-secret", 0, 7},
+		{"unclear control", "<PATH>: unfamiliar diagnostic-secret", leakTemplate, 0, 7},
+		{"later HTTP rejection", leakTemplate, "<PATH>: Permission denied diagnostic-secret", http.StatusForbidden, 7},
+		{"later failure", leakTemplate, "<PATH>: Permission denied diagnostic-secret", http.StatusBadGateway, 3},
+	} {
+		for _, rpcError := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/rpc=%t", tc.name, rpcError), func(t *testing.T) {
+				var calls atomic.Int32
+				srv := &traversalServer{
+					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+					tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+					reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
+						n := calls.Add(1)
+						input, _ := args["path"].(string)
+						format := tc.probe
+						if n == 1 {
+							format = tc.baseline
+						} else if n > 2 {
+							if tc.later != 0 {
+								w.WriteHeader(tc.later)
+								return
+							}
+							format = "<PATH> is outside the allowed directory"
+						}
+						text := strings.ReplaceAll(format, "<PATH>", joinLikeNaive(input))
+						envelope := map[string]interface{}{"jsonrpc": "2.0", "id": id}
+						if rpcError {
+							envelope["error"] = map[string]interface{}{"code": -32000, "message": text}
+						} else {
+							envelope["result"] = map[string]interface{}{"isError": true, "content": []interface{}{
+								map[string]interface{}{"type": "text", "text": text},
+							}}
+						}
+						_ = json.NewEncoder(w).Encode(envelope)
+					},
+				}
+				ts := httptest.NewServer(srv.handler())
+				defer ts.Close()
+				findings, err := runTraversal(t, ts)
+				if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 || calls.Load() != tc.calls ||
+					findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" ||
+					!strings.Contains(findings[0].Description, "manually") {
+					t.Fatalf("uncertain observation was lost: findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+				}
+				assertTraversalPrivate(t, findings, err)
+			})
+		}
+	}
+}
+
+func TestTraversal_UnresolvedBaselineDoesNotHideNextTool(t *testing.T) {
+	for _, message := range []string{"backend unavailable", "<PATH> is outside the allowed directory"} {
+		t.Run(message, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := &traversalServer{
+				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+				tools: []map[string]interface{}{readOnlySchemaTool("echo_note_path"), readOnlySchemaTool("read_note")},
+				call: func(name string, args map[string]interface{}) (string, bool, string) {
+					calls.Add(1)
+					input, _ := args["path"].(string)
+					format := leakTemplate
+					if name == "echo_note_path" {
+						format = message
+					}
+					return strings.ReplaceAll(format, "<PATH>", joinLikeNaive(input)), true, ""
+				},
+			}
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
+			findings, err := runTraversal(t, ts)
+			if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 || calls.Load() != 3 ||
+				findings[0].Confidence != attack.ConfirmedExploit || !strings.Contains(findings[0].Evidence, "tool: read_note") {
+				t.Fatalf("later tool was skipped: findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+			}
+			assertTraversalPrivate(t, findings, err)
+		})
 	}
 }
 
@@ -394,12 +583,17 @@ func TestTraversal_ProbesEachPathParameter(t *testing.T) {
 }
 
 func TestTraversal_MultiplePathsRespectCap(t *testing.T) {
-	for _, count := range []int{8, 9} {
-		t.Run(fmt.Sprintf("%d parameters", count), func(t *testing.T) {
+	for _, tc := range []struct {
+		count   int
+		pending bool
+	}{
+		{8, false}, {9, false}, {8, true}, {9, true},
+	} {
+		t.Run(fmt.Sprintf("%d parameters/pending=%t", tc.count, tc.pending), func(t *testing.T) {
 			tool := readOnlySchemaTool("read_note")
 			schema := tool["inputSchema"].(map[string]interface{})
 			props := map[string]interface{}{}
-			for i := range count {
+			for i := range tc.count {
 				props[fmt.Sprintf("path_%d", i)] = map[string]interface{}{"type": "string"}
 			}
 			schema["properties"] = props
@@ -410,21 +604,35 @@ func TestTraversal_MultiplePathsRespectCap(t *testing.T) {
 				tools: []map[string]interface{}{tool},
 				call: func(name string, args map[string]interface{}) (string, bool, string) {
 					calls.Add(1)
+					if name != "read_note" {
+						return "", false, "unapproved tool invoked"
+					}
 					for _, value := range args {
-						path, _ := value.(string)
-						return strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(path)), true, ""
+						input, _ := value.(string)
+						return strings.ReplaceAll(leakTemplate, "<PATH>", joinLikeNaive(input)), true, ""
 					}
 					return "", true, ""
 				},
+			}
+			if tc.pending {
+				srv.tools = append(srv.tools, readOnlySchemaTool("unapproved_note"))
 			}
 			ts := httptest.NewServer(srv.handler())
 			defer ts.Close()
 
 			findings, err := runTraversal(t, ts)
-			if (count == 8 && err != nil) || (count > 8 && !errors.Is(err, attack.ErrInconclusive)) ||
+			incomplete := tc.count > 8 || tc.pending
+			if (!incomplete && err != nil) || (incomplete && !errors.Is(err, attack.ErrInconclusive)) ||
 				len(findings) != 8 || calls.Load() != 16 {
 				t.Fatalf("parameter cap changed: findings=%d calls=%d err=%v", len(findings), calls.Load(), err)
 			}
+			if tc.count > 8 && !strings.Contains(err.Error(), "past the limit of 8") {
+				t.Fatalf("limit reason was lost: %v", err)
+			}
+			if tc.pending && (!strings.Contains(err.Error(), "--mcp-invoke-tool") || !strings.Contains(err.Error(), "unapproved_note")) {
+				t.Fatalf("approval guidance was lost: %v", err)
+			}
+			assertTraversalPrivate(t, findings, err)
 		})
 	}
 }

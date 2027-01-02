@@ -24,18 +24,28 @@ info:
 
     ORACLE. Many servers resolve the joined path before opening it, and say
     where they looked when it is not there (a Node ENOENT names the resolved
-    absolute path). The rule sends the baseline plus six traversal payloads per candidate parameter - literal absolute dot-dot, backslash, URL-encoded dot-dot, double-encoded dot-dot, mixed separators, and drive-lettered. Encoded forms catch servers that validate before decoding; the canonicalization-bypass class behind CVE-2026-53766 (symlink and encoding aliasing) escapes precisely there. The baseline is a
-    no-traversal baseline naming only the canary, an absolute path carrying a
-    dot-dot chain, and a backslash variant for Windows-style joins. The finding
-    fires only when a traversal probe discloses a RESOLVED absolute lookup in a
+    absolute path). The rule sends a baseline and up to six payloads per parameter.
+    These use literal absolute dot-dot, backslashes, URL-encoded dot-dot,
+    double-encoded dot-dot, mixed separators, and drive letters. Encoded forms
+    catch validation before decoding, as in CVE-2026-53766. The baseline names
+    only the canary. A confirmed finding needs a RESOLVED absolute lookup in a
     directory outside the baseline's own tree - the server's own resolution
     proves the escape, with zero bytes read. An echo of the caller's input with
     its dot-dot segments intact is not resolution evidence and is ignored, so a
     chatty tool is not accused of traversal for repeating what it was sent.
-    A message that refuses the path is not a lookup either.
-    Rejected payloads do not stop later encodings or approved tools. Rejected
-    variants remain not tested unless another variant proves an escape.
+    Explicit path refusals are not lookup evidence, even with "not found" wording.
+    A completed tool refusal can establish containment. Mentioning an allowed
+    root alone does not. Bare resolved paths and common missing-file errors
+    remain lookup evidence. Trailing diagnostics are excluded from comparisons.
+    A missing resolved baseline skips that parameter, not later approved candidates.
+    The result remains inconclusive. An outside path with unclear lookup evidence
+    is kept as a medium risk indicator for manual verification. This also applies
+    when the baseline lookup is unclear. These observations return ErrInconclusive
+    and survive later probe failures. Findings omit paths, markers, and response text.
+    HTTP 400, 403, 404, and 422 rejections do not stop later encodings or approved
+    candidates. These variants remain not tested unless another proves an escape.
     Parameters past the limit of eight per wire are reported as not tested.
+    The error also lists any tools still awaiting approval.
 
     Candidates are approved, read-only annotated tools exposing a string parameter named
     like a filesystem path ("path", "file_path", "filename", "directory", ...).
