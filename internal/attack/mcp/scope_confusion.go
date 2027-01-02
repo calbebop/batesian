@@ -306,15 +306,12 @@ func scopeLooksPrivileged(t scopeTool) bool {
 func (e *ScopeConfusionExecutor) probeSession(ctx context.Context, client *attack.HTTPClient, sessA mcpSession,
 	princA, princB taskPrincipal, randID string, allowedTools []string) (findings []attack.Finding, stopReason string, determined bool) {
 
-	candidates, reason, ok := e.scopeCandidates(ctx, client, sessA, princA)
+	candidates, listReason, ok := e.scopeCandidates(ctx, client, sessA, princA)
 	if !ok {
-		return nil, reason, false
+		return nil, listReason, false
 	}
 	if len(candidates) == 0 {
 		return nil, "", true // listed, and nothing privileged-shaped to test
-	}
-	if len(candidates) > scopeCandidateCap {
-		candidates = candidates[:scopeCandidateCap]
 	}
 	if missing := unapprovedScopeTools(candidates, allowedTools); len(missing) > 0 {
 		return nil, fmt.Sprintf("active scope probes require approval and an expected denial for the limited principal: %s; pass --mcp-scope-tool for each exact name",
@@ -347,6 +344,9 @@ func (e *ScopeConfusionExecutor) probeSession(ctx context.Context, client *attac
 	}
 
 	var incomplete []string
+	if listReason != "" {
+		incomplete = append(incomplete, listReason)
+	}
 	for i, cand := range candidates {
 		// Each tool needs its own anonymous control. One public tool says nothing
 		// about another tool's authorization boundary.
@@ -387,8 +387,8 @@ func (e *ScopeConfusionExecutor) probeSession(ctx context.Context, client *attac
 		}
 		switch {
 		case scopeShowsToolResponse(limCall, randID):
-			confirmed := !fullCall.protocolError && !fullCall.toolError && !limCall.protocolError && !limCall.toolError
-			findings = append(findings, e.finding(sessA.Endpoint, cand, princA.name, princB.name, confirmed))
+			confirmed := scopeShowsToolRan(fullCall, limCall, randID)
+			findings = append(findings, e.finding(sessA.Endpoint, cand, princA.name, princB.name, confirmed, fullCall.succeeded() && limCall.succeeded()))
 		case scopeShowsAuthRefusal(limCall):
 			// Scope enforcement held.
 		default:
@@ -416,9 +416,18 @@ func unapprovedScopeTools(candidates []scopeTool, allowed []string) []string {
 	return missing
 }
 
+// scopeCandidates lists the privileged-looking tools, up to scopeCandidateCap. When
+// ok is true, a non-empty reason means some of the tool list was left untested.
 func (e *ScopeConfusionExecutor) scopeCandidates(ctx context.Context, client *attack.HTTPClient, sessA mcpSession, princA taskPrincipal) (cands []scopeTool, reason string, ok bool) {
 	var params map[string]interface{}
 	seen := map[string]bool{}
+	// A listing failure after the cap is reached still leaves a full set to test.
+	fail := func(reason string) ([]scopeTool, string, bool) {
+		if len(cands) == scopeCandidateCap {
+			return cands, "the rest of the tool list could not be read: " + reason, true
+		}
+		return nil, reason, false
+	}
 	for page := 0; page < scopePageCap; page++ {
 		id := scopeIDListFull
 		if page > 0 {
@@ -428,15 +437,15 @@ func (e *ScopeConfusionExecutor) scopeCandidates(ctx context.Context, client *at
 			func(h map[string]string) { attachPrincipal(h, princA) })
 		verdict, _ := classifyProbe(resp, err, id)
 		if verdict != probeAnswered {
-			return nil, fmt.Sprintf("tools/list refused the full principal %q (%s), so the privileged "+
-				"surface could not be discovered", princA.name, scopeVerdictName(verdict)), false
+			return fail(fmt.Sprintf("tools/list refused the full principal %q (%s), so the privileged "+
+				"surface could not be discovered", princA.name, scopeVerdictName(verdict)))
 		}
 		if !scopeResponseMatches(resp.Body, id) {
-			return nil, "tools/list returned no correlated response for the full principal", false
+			return fail("tools/list returned no correlated response for the full principal")
 		}
 		tools, cursor, ok := scopeListedTools(resp.Body)
 		if !ok {
-			return nil, "tools/list returned no parseable listing", false
+			return fail("tools/list returned no parseable listing")
 		}
 		for _, t := range tools {
 			if sessA.Era == EraModern {
@@ -445,22 +454,22 @@ func (e *ScopeConfusionExecutor) scopeCandidates(ctx context.Context, client *at
 				}
 			}
 			if scopeLooksPrivileged(t) {
-				cands = append(cands, t)
 				if len(cands) == scopeCandidateCap {
-					return cands, "", true
+					return cands, fmt.Sprintf("only the first %d privileged-looking tools were tested", scopeCandidateCap), true
 				}
+				cands = append(cands, t)
 			}
 		}
 		if cursor == nil {
 			return cands, "", true
 		}
 		if seen[*cursor] {
-			return nil, "tools/list repeated a pagination cursor", false
+			return fail("tools/list repeated a pagination cursor")
 		}
 		seen[*cursor] = true
 		params = map[string]interface{}{"cursor": *cursor}
 	}
-	return nil, "tools/list pagination exceeded the page limit", false
+	return fail("tools/list pagination exceeded the page limit")
 }
 
 func scopeListedTools(raw []byte) ([]scopeTool, *string, bool) {
@@ -479,10 +488,16 @@ func scopeListedTools(raw []byte) ([]scopeTool, *string, bool) {
 
 type scopeCallOutcome struct {
 	text           string
+	structured     bool
+	structuredOnly bool
 	protocolError  bool
 	toolError      bool
 	answered       bool
 	headerMismatch bool
+}
+
+func (c scopeCallOutcome) succeeded() bool {
+	return c.answered && !c.protocolError && !c.toolError
 }
 
 func scopeResponseMatches(body []byte, id int) bool {
@@ -517,8 +532,9 @@ func (e *ScopeConfusionExecutor) callAs(ctx context.Context, client *attack.HTTP
 	}
 	var body struct {
 		Result struct {
-			IsError bool `json:"isError"`
-			Content []struct {
+			IsError           bool            `json:"isError"`
+			StructuredContent json.RawMessage `json:"structuredContent"`
+			Content           []struct {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"result"`
@@ -537,7 +553,26 @@ func (e *ScopeConfusionExecutor) callAs(ctx context.Context, client *attack.HTTP
 		sb.WriteString(c.Text)
 		sb.WriteString("\n")
 	}
-	return scopeCallOutcome{text: sb.String(), toolError: body.Result.IsError, answered: true}
+	text := sb.String()
+	// The anonymous control must establish its verdict from text alone.
+	raw := body.Result.StructuredContent
+	structured := len(principalIdentityHeaders(p)) > 0 && len(raw) > 0 && strings.TrimSpace(string(raw)) != "null"
+	if structured && strings.TrimSpace(text) != "" {
+		// Some servers repeat the text in a single-field structured wrapper.
+		var wrapper map[string]interface{}
+		if json.Unmarshal(raw, &wrapper) == nil && len(wrapper) == 1 {
+			for _, value := range wrapper {
+				if repeated, ok := value.(string); ok && repeated == strings.TrimSuffix(text, "\n") {
+					structured = false
+				}
+			}
+		}
+	}
+	structuredOnly := structured && strings.TrimSpace(text) == ""
+	if structuredOnly {
+		text = string(raw)
+	}
+	return scopeCallOutcome{text: text, structured: structured, structuredOnly: structuredOnly, toolError: body.Result.IsError, answered: true}
 }
 
 // scopeProbeArgs fills required fields with canary values.
@@ -582,6 +617,10 @@ var scopeExplicitScopeRefusal = regexp.MustCompile(`(?i)(insufficient[_ ]?scope|
 
 // scopeShowsAuthRefusal detects transport, protocol, and explicit scope refusals.
 func scopeShowsAuthRefusal(call scopeCallOutcome) bool {
+	// Text copied from structured content cannot establish a refusal on its own.
+	if call.structuredOnly {
+		return false
+	}
 	text := call.text
 	if strings.HasPrefix(text, "http 401") || strings.HasPrefix(text, "http 403") {
 		return true
@@ -614,6 +653,30 @@ func scopeShowsToolResponse(call scopeCallOutcome, randID string) bool {
 	return strings.TrimSpace(text) != ""
 }
 
+// Matching text and a repeated probe alone can also describe a refusal or no-op.
+// Confirm only a whole completion statement naming the probe. Keep other
+// tool-specific responses as indicators rather than guessing from free text.
+func scopeShowsToolRan(full, limited scopeCallOutcome, randID string) bool {
+	if !full.succeeded() || !limited.succeeded() || full.text != limited.text {
+		return false
+	}
+	if full.structured || limited.structured {
+		return false
+	}
+	probe := regexp.QuoteMeta(scopeCanaryPrefix + randID)
+	// Enumerate paired delimiters and nouns so qualifiers cannot masquerade as
+	// an object type. Every alternative must consume the entire trimmed text.
+	quotedProbe := "(?:" + probe + "|'" + probe + "'|\"" + probe + "\"|`" + probe + "`)"
+	noun := "(?:item|file|folder|record|entry|user|account|document|message|email|task|resource)"
+	target := "(?:(?:the )?" + noun + " )?" + quotedProbe
+	verb := "(?:created|deleted|updated|removed|sent|executed)"
+	completion := regexp.MustCompile("(?i)^(?:(?:successfully )?" + verb + " " + target +
+		"|" + target + " " + verb + "(?: successfully)?" +
+		"|" + target + " (?:has been|was) " + verb +
+		"|email sent to " + quotedProbe + ")[.!]?$")
+	return completion.MatchString(strings.TrimSpace(limited.text))
+}
+
 func scopeVerdictName(v probeVerdict) string {
 	switch v {
 	case probeRejected:
@@ -623,11 +686,11 @@ func scopeVerdictName(v probeVerdict) string {
 	}
 }
 
-func (e *ScopeConfusionExecutor) finding(endpoint string, cand scopeTool, fullName, limName string, confirmed bool) attack.Finding {
+func (e *ScopeConfusionExecutor) finding(endpoint string, cand scopeTool, fullName, limName string, confirmed, succeeded bool) attack.Finding {
 	finding := attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
-		Severity:   "high",
+		Severity:   "medium",
 		Confidence: attack.RiskIndicator,
 		Title:      fmt.Sprintf("MCP tools/call exposes %q to a scope-limited credential", cand.Name),
 		Description: fmt.Sprintf(
@@ -644,15 +707,25 @@ func (e *ScopeConfusionExecutor) finding(endpoint string, cand scopeTool, fullNa
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,
 	}
-	if confirmed {
+	switch {
+	case confirmed:
+		finding.Severity = "high"
 		finding.Confidence = attack.ConfirmedExploit
 		finding.Title = fmt.Sprintf("MCP tools/call runs %q under a scope-limited credential", cand.Name)
 		finding.Description = fmt.Sprintf(
-			"The same approved tools/call for %q at %s returned successful tool results for %q (full) "+
-				"and %q (limited), while an unauthenticated call was refused. The configured "+
+			"The same approved tools/call for %q at %s returned the same successful result for %q (full) "+
+				"and %q (limited), stating completion for the probe value, while an unauthenticated call was refused. The configured "+
 				"limited credential reached a tool it should not be authorized to use.",
 			cand.Name, endpoint, fullName, limName)
-		finding.Evidence += "\nfull and limited tool results: successful"
+		finding.Evidence += "\nfull and limited tool results: successful, identical completion statements naming the probe value"
+	case succeeded:
+		finding.Description = fmt.Sprintf(
+			"The same approved tools/call for %q at %s returned successful results for %q (full) "+
+				"and %q (limited), while an unauthenticated call was refused. The results don't show "+
+				"that the tool ran for the limited credential: the text could be a refusal or a no-op. "+
+				"Check what the tool did for that credential.",
+			cand.Name, endpoint, fullName, limName)
+		finding.Evidence += "\nfull and limited tool results: successful, but they don't show that the tool ran"
 	}
 	return finding
 }

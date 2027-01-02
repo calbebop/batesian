@@ -8,7 +8,7 @@ info:
     call under full, limited, and anonymous identities.
 
     The rule discovers likely mutating tools but does not invoke them by
-    default. Authorize every candidate by exact name with --mcp-scope-tool or
+    default. Authorize each tool to be tested by exact name with --mcp-scope-tool or
     mcp_scope_tools. Authorization permits real calls under all three
     identities, and probe arguments may have side effects.
     A readOnlyHint does not override a mutating tool name.
@@ -19,9 +19,21 @@ info:
     approval or credentials produces a not-tested result.
     Each approved tool has its own anonymous control. A public tool does not
     suppress a finding for a separate protected tool.
-    Successful tool results from both identities support a confirmed finding.
-    Canary-specific errors are indicators because validation can precede
-    execution. Generic errors do not establish a scope verdict.
+    A high confirmed finding requires matching successful completion statements
+    naming the probe value, with all controls for that tool finished.
+    Only whole affirmative sentences qualify, e.g. Deleted item <probe>.
+    Other successful tool responses are medium indicators, including no-op text,
+    structured or JSON output, and refusals the rule does not recognize.
+    Structured content that is null or only repeats the text is ignored. A successful
+    reply worded as a permission refusal leaves the check inconclusive. The
+    indicators alone do not.
+    Canary-specific errors are also medium indicators because validation can
+    precede execution. Generic errors do not establish a scope verdict.
+
+    At most six privileged-looking tools are tested. Extra privileged-looking tools or a listing
+    failure after six make the check inconclusive; findings are kept.
+    Exactly six with a complete listing is complete. Earlier listing failures
+    stop the check before tool calls.
 
   references:
     - https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices
