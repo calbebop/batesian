@@ -216,7 +216,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-session-as-credential-001` | [Session ID Accepted as a Credential](#mcp-session-as-credential-001) | High | confirmed | CWE-287 / CWE-565 |
 | `mcp-session-principal-001` | [Session Principal Binding](#mcp-session-principal-001) | High | policy-confirmed | CWE-639 |
 | `mcp-log-optin-001` | [Log Notifications Without a Per-Request Opt-In](#mcp-log-optin-001) | Medium | confirmed | CWE-200 / CWE-532 |
-| `mcp-tool-param-traversal-001` | [Tool Path Traversal](#mcp-tool-param-traversal-001) | High | confirmed | CWE-22 |
+| `mcp-tool-param-traversal-001` | [Tool Path Traversal](#mcp-tool-param-traversal-001) | High / Medium | confirmed / indicator | CWE-22 |
 | `mcp-filesystem-suffix-001` | [Filesystem Trailing-Character Boundary](#mcp-filesystem-suffix-001) | Medium | indicator | CWE-436 |
 | `mcp-filesystem-symlink-001` | [Filesystem Symlink Metadata Exposure](#mcp-filesystem-symlink-001) | Low | indicator | CWE-200 |
 | `mcp-fetch-robots-001` | [Fetch Robots Path Canonicalization](#mcp-fetch-robots-001) | Low | indicator | CWE-41 |
@@ -1305,7 +1305,7 @@ the ones migrating off `logging/setLevel`.
 
 ### mcp-tool-param-traversal-001
 
-**Tool Path Traversal (Unvalidated Filesystem Arguments)** | Severity: High | CWE-22
+**Tool Path Traversal (Unvalidated Filesystem Arguments)** | Severity: High / Medium | CWE-22
 
 Probes whether read-only MCP tools validate filesystem-style path arguments
 against escaping their intended root. A tool that joins a caller-supplied path
@@ -1334,27 +1334,42 @@ URL-encoded dot-dot (validate-before-decode bugs), double-encoded dot-dot
 (two decode passes), mixed separators, and drive-lettered joins. The encoding
 variants exist because canonicalization is where the real-world bypasses live:
 CVE-2026-53766 escaped symlink-aware validation through exactly the gap between
-what is checked and what the filesystem resolves. A confirmed finding needs a
-traversal probe that discloses a **resolved** absolute lookup in a directory outside
-the baseline's own tree - the server's own resolution proves the escape with
-zero bytes read. An echo of the caller's input with its dot-dot segments intact
-is not resolution evidence and is ignored, so a chatty read-only tool is not
-accused of traversal for repeating what it was sent. Explicit path refusals
-are not lookup evidence, even when they also say "not found". A completed tool
-refusal can establish containment. Mentioning an allowed root alone does not.
-Bare resolved paths and common missing-file errors remain lookup evidence.
-Trailing diagnostics are excluded from path comparisons.
+what is checked and what the filesystem resolves.
 
-Without a resolved baseline path, the rule skips that parameter and continues
-with later approved candidates. The result remains inconclusive. An outside
-path with unclear lookup evidence is kept as a medium risk indicator for manual
-verification. This also applies when the baseline lookup is unclear. These
-observations return `ErrInconclusive` and survive later probe failures.
-Findings omit returned paths, probe markers, and response text.
+A high confirmed finding needs a resolved absolute lookup outside the baseline
+directory and a completed baseline lookup. The comparison uses the baseline
+directory, which may differ from the configured sandbox boundary. It does not
+discover that boundary. Paths with dot-dot segments are ignored. The parser
+recognizes selected missing-file diagnostics, including the ENOENT open form.
+It does not support every Python, Go, or Node error format.
 
-Payloads rejected with HTTP 400, 403, 404, or 422 do not prevent later encodings
-or approved candidates from being tested. If any such payload is rejected and
-none proves an escape, the result is not tested rather than clean.
+Refusal checks cover the whole message, including separate text content items.
+They recognize outside-directory wording, missing files "in" allowed directories
+or workspaces, and traversal detected or blocked. A refusal takes precedence
+unless a definite missing-file error shares the same refusal wording with the
+baseline. Mentioning an allowed root alone is not a refusal. OS errors such as
+"Access denied", "Permission denied", and "Operation not permitted" alone do
+not show containment. Bare resolved paths count as lookup evidence only in
+error replies. Successful path-only replies remain uncertain. Trailing
+diagnostics are excluded from path comparisons.
+
+An outside path with uncertain lookup evidence produces a medium risk indicator
+and `ErrInconclusive`. This includes an unclear baseline lookup. Observations
+survive later probe failures. An incomplete check alone produces no finding.
+A clearly contained path with unfamiliar wording adds no uncertainty, but an
+unclear baseline still leaves the check incomplete. Findings omit returned
+paths, probe markers, IDs, credentials, and response text.
+
+A completed text baseline without a resolved path skips that parameter and
+continues to later approved candidates. Baseline HTTP 400, 403, 404, and 422
+responses also skip that parameter and retain an incomplete result. The same
+statuses on payloads allow later encodings and candidates to run. A later
+escape can be confirmed when its own baseline and lookup evidence are complete;
+unrelated incomplete parameters still leave the overall scan incomplete.
+Transport failures, HeaderMismatch, other HTTP errors (including 429 and 5xx),
+malformed replies, incomplete results, and empty or non-text content stop later
+candidates on that wire. Existing backend errors after a valid baseline that
+provide no path can still be ignored.
 
 POSIX root paths remain contained under `/`; Windows case and slash differences
 are normalized before comparison. Quoted path components in server errors are

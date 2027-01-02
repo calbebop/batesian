@@ -248,7 +248,23 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 	}{
 		{"outside", "<PATH> is outside the allowed directory", "", "", false, 0},
 		{"not in allowed directory", "<PATH> is not in the allowed directory", "", "", false, 0},
-		{"denied", "<PATH>: access denied", "", "", false, 0},
+		{"denied", "<PATH>: access denied", "", "", true, 1},
+		{"operation not permitted", "<PATH>: Operation not permitted", "", "", true, 1},
+		{"outside of allowed", "<PATH> is outside of the allowed directory or does not exist", "", "", false, 0},
+		{"outside workspace", "<PATH> is outside the workspace or does not exist", "", "", false, 0},
+		{"outside base", "<PATH> is outside of the base directory or does not exist", "", "", false, 0},
+		{"outside project", "<PATH> is outside the project or does not exist", "", "", false, 0},
+		{"missing in allowed", "<PATH> does not exist in the allowed directories", "", "", false, 0},
+		{"not found in workspace", "<PATH> was not found in the workspace", "", "", false, 0},
+		{"traversal detected", "<PATH>: path traversal detected", "", "", false, 0},
+		{"traversal blocked", "<PATH>: traversal blocked", "", "", false, 0},
+		{"refusal before path", "Access denied: outside the allowed directory\n<PATH>", "", "", false, 0},
+		{"refusal after missing path", "<PATH> does not exist\nAccess denied: outside the allowed directory", "", "", false, 0},
+		{"shared rejected wrapper", "Request rejected: " + leakTemplate, "Request rejected: " + leakTemplate, "", false, 1},
+		{"unshared rejected wrapper", "Request rejected: " + leakTemplate, "", "", false, 0},
+		{"shared wrapper without missing error", "Request rejected\n<PATH>", "Request rejected: " + leakTemplate, "", false, 0},
+		{"shared refusal hint", leakTemplate + ". Access outside /srv/notes is not allowed.", leakTemplate + ". Access outside /srv/notes is not allowed.", "", false, 1},
+		{"new refusal with shared wrapper", "Request rejected: " + leakTemplate + "; outside the allowed directory", "Request rejected: " + leakTemplate, "", false, 0},
 		{"refused", "<PATH>: request refused", "", "", false, 0},
 		{"rejected", "<PATH> was rejected by path validation", "", "", false, 0},
 		{"not allowed", "<PATH> is not allowed", "", "", false, 0},
@@ -305,21 +321,197 @@ func TestTraversal_PathResponseEvidence(t *testing.T) {
 				findings, err := runTraversal(t, ts)
 				wantCalls := int32(7)
 				if tc.inconclusive {
-					wantCalls = 1
+					if tc.wantFindings == 0 {
+						wantCalls = 1
+					}
 					if !errors.Is(err, attack.ErrInconclusive) {
-						t.Fatalf("baseline without lookup evidence must be inconclusive: %v", err)
+						t.Fatalf("unclear evidence must be inconclusive: %v", err)
 					}
 				} else if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-				if tc.wantFindings != 0 {
+				if tc.wantFindings != 0 && !tc.inconclusive {
 					wantCalls = 2
 				}
 				if len(findings) != tc.wantFindings || calls.Load() != wantCalls {
 					t.Fatalf("findings=%+v calls=%d err=%v; want %d findings, %d calls", findings, calls.Load(), err, tc.wantFindings, wantCalls)
 				}
-				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high") {
-					t.Fatalf("want high confirmed lookup: %+v", findings[0])
+				if len(findings) != 0 {
+					confidence, severity := attack.ConfirmedExploit, "high"
+					if tc.inconclusive {
+						confidence, severity = attack.RiskIndicator, "medium"
+					}
+					if findings[0].Confidence != confidence || findings[0].Severity != severity {
+						t.Fatalf("unexpected lookup verdict: %+v", findings[0])
+					}
+				}
+				assertTraversalPrivate(t, findings, err)
+			})
+		}
+	}
+}
+
+func TestTraversal_RefusalAcrossContentItems(t *testing.T) {
+	for _, pathFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("path-first=%t", pathFirst), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := &traversalServer{
+				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+				tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+				reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
+					input, _ := args["path"].(string)
+					marker := input[strings.LastIndex(input, "batesian-"):]
+					parts := []string{"Access denied: outside the allowed directory", "/" + marker}
+					if pathFirst {
+						parts = []string{"/" + marker + " does not exist", parts[0]}
+					}
+					if calls.Add(1) == 1 {
+						parts = []string{strings.ReplaceAll(leakTemplate, "<PATH>", sandboxRoot+"/"+marker)}
+					}
+					content := make([]map[string]interface{}, 0, len(parts))
+					for _, part := range parts {
+						content = append(content, map[string]interface{}{"type": "text", "text": part})
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"jsonrpc": "2.0", "id": id,
+						"result": map[string]interface{}{"isError": true, "content": content},
+					})
+				},
+			}
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
+			findings, err := runTraversal(t, ts)
+			if err != nil || len(findings) != 0 || calls.Load() != 7 {
+				t.Fatalf("split refusal was ignored: findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+			}
+			assertTraversalPrivate(t, findings, err)
+		})
+	}
+}
+
+func TestTraversal_PathOnlyAndContainedReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		baseline     string
+		probe        string
+		baselineErr  bool
+		probeErr     bool
+		contained    bool
+		inconclusive bool
+		wantFindings int
+	}{
+		{"successful normalization", "<PATH>", "<PATH>", false, false, false, true, 1},
+		{"successful baseline only", "<PATH>", leakTemplate, false, true, false, true, 1},
+		{"successful probe only", leakTemplate, "<PATH>", true, false, false, true, 1},
+		{"successful contained paths", "<PATH>", "<PATH>", false, false, true, true, 0},
+		{"contained bare success", leakTemplate, "<PATH>", true, false, true, false, 0},
+		{"contained unfamiliar error", leakTemplate, "<PATH>: could not be read", true, true, true, false, 0},
+		{"contained unfamiliar success", leakTemplate, "<PATH>: could not be read", true, false, true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := &traversalServer{
+				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+				tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+				call: func(_ string, args map[string]interface{}) (string, bool, string) {
+					input, _ := args["path"].(string)
+					marker := input[strings.LastIndex(input, "batesian-"):]
+					resolved, format, isError := "/"+marker, tc.probe, tc.probeErr
+					if tc.contained {
+						resolved = sandboxRoot + "/nested/" + marker
+					}
+					if calls.Add(1) == 1 {
+						resolved, format, isError = sandboxRoot+"/"+marker, tc.baseline, tc.baselineErr
+					}
+					return strings.ReplaceAll(format, "<PATH>", resolved), isError, ""
+				},
+			}
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
+			findings, err := runTraversal(t, ts)
+			if errors.Is(err, attack.ErrInconclusive) != tc.inconclusive ||
+				(!tc.inconclusive && err != nil) || len(findings) != tc.wantFindings || calls.Load() != 7 {
+				t.Fatalf("findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+			}
+			if len(findings) != 0 && (findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium") {
+				t.Fatalf("uncertain path must be an indicator: %+v", findings[0])
+			}
+			assertTraversalPrivate(t, findings, err)
+		})
+	}
+}
+
+func TestTraversal_WindowsPermissionErrorsAreUncertain(t *testing.T) {
+	for _, message := range []string{"Access denied", "Permission denied", "Operation not permitted"} {
+		t.Run(message, func(t *testing.T) {
+			srv := &traversalServer{
+				caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+				tools: []map[string]interface{}{readOnlySchemaTool("read_note")},
+				call: func(_ string, args map[string]interface{}) (string, bool, string) {
+					input, _ := args["path"].(string)
+					marker := input[strings.LastIndex(input, "batesian-"):]
+					if input == marker {
+						return strings.ReplaceAll(leakTemplate, "<PATH>", `C:\notes\`+marker), true, ""
+					}
+					return `C:\` + marker + ": " + message, true, ""
+				},
+			}
+			ts := httptest.NewServer(srv.handler())
+			defer ts.Close()
+			findings, err := runTraversal(t, ts)
+			if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 ||
+				findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" {
+				t.Fatalf("OS error was treated as containment: findings=%+v err=%v", findings, err)
+			}
+			assertTraversalPrivate(t, findings, err)
+		})
+	}
+}
+
+func TestTraversal_BaselineHTTPRejectionContinues(t *testing.T) {
+	for _, status := range []int{400, 403, 404, 422, 429, 500} {
+		for _, vulnerable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/vulnerable=%t", status, vulnerable), func(t *testing.T) {
+				var calls atomic.Int32
+				srv := &traversalServer{
+					caps:  map[string]interface{}{"tools": map[string]interface{}{}},
+					tools: []map[string]interface{}{readOnlySchemaTool("echo_note_path"), readOnlySchemaTool("read_note")},
+					reply: func(w http.ResponseWriter, id json.RawMessage, args map[string]interface{}) {
+						if calls.Add(1) == 1 {
+							w.WriteHeader(status)
+							return
+						}
+						input, _ := args["path"].(string)
+						marker := input[strings.LastIndex(input, "batesian-"):]
+						resolved := sandboxRoot + "/" + marker
+						if vulnerable && input != marker {
+							resolved = "/" + marker
+						}
+						text := strings.ReplaceAll(leakTemplate, "<PATH>", resolved)
+						_ = json.NewEncoder(w).Encode(map[string]interface{}{
+							"jsonrpc": "2.0", "id": id,
+							"result": map[string]interface{}{"isError": true, "content": []interface{}{
+								map[string]interface{}{"type": "text", "text": text},
+							}},
+						})
+					},
+				}
+				ts := httptest.NewServer(srv.handler())
+				defer ts.Close()
+				findings, err := runTraversal(t, ts)
+				wantCalls, wantFindings := int32(8), 0
+				if vulnerable {
+					wantCalls, wantFindings = 3, 1
+				}
+				if status == 429 || status == 500 {
+					wantCalls, wantFindings = 1, 0
+				}
+				if !errors.Is(err, attack.ErrInconclusive) || len(findings) != wantFindings || calls.Load() != wantCalls {
+					t.Fatalf("findings=%+v calls=%d err=%v", findings, calls.Load(), err)
+				}
+				if len(findings) != 0 && (findings[0].Confidence != attack.ConfirmedExploit ||
+					findings[0].Severity != "high" || !strings.Contains(findings[0].Evidence, "tool: read_note")) {
+					t.Fatalf("later tool's completed control was lost: %+v", findings[0])
 				}
 				assertTraversalPrivate(t, findings, err)
 			})

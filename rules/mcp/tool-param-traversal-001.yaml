@@ -28,22 +28,39 @@ info:
     These use literal absolute dot-dot, backslashes, URL-encoded dot-dot,
     double-encoded dot-dot, mixed separators, and drive letters. Encoded forms
     catch validation before decoding, as in CVE-2026-53766. The baseline names
-    only the canary. A confirmed finding needs a RESOLVED absolute lookup in a
-    directory outside the baseline's own tree - the server's own resolution
-    proves the escape, with zero bytes read. An echo of the caller's input with
-    its dot-dot segments intact is not resolution evidence and is ignored, so a
-    chatty tool is not accused of traversal for repeating what it was sent.
-    Explicit path refusals are not lookup evidence, even with "not found" wording.
-    A completed tool refusal can establish containment. Mentioning an allowed
-    root alone does not. Bare resolved paths and common missing-file errors
-    remain lookup evidence. Trailing diagnostics are excluded from comparisons.
-    A missing resolved baseline skips that parameter, not later approved candidates.
-    The result remains inconclusive. An outside path with unclear lookup evidence
-    is kept as a medium risk indicator for manual verification. This also applies
-    when the baseline lookup is unclear. These observations return ErrInconclusive
-    and survive later probe failures. Findings omit paths, markers, and response text.
-    HTTP 400, 403, 404, and 422 rejections do not stop later encodings or approved
-    candidates. These variants remain not tested unless another proves an escape.
+    only the canary. A high confirmed finding needs a resolved absolute lookup
+    outside the baseline directory and a completed baseline lookup. The baseline
+    directory may differ from the configured sandbox boundary. The rule does not
+    discover that boundary. Paths with dot-dot segments are ignored. Selected
+    missing-file diagnostics are recognized, including the ENOENT open form.
+    Not every Python, Go, or Node error format is supported.
+
+    Refusal checks cover the whole message, including separate text content items.
+    They recognize outside-directory wording, missing files "in" allowed directories
+    or workspaces, and traversal detected or blocked. A refusal takes precedence
+    unless a definite missing-file error shares its refusal wording with the baseline.
+    Mentioning an allowed root alone is not a refusal. OS permission errors alone
+    do not show containment. Bare resolved paths count as lookup evidence only in
+    error replies. Successful path-only replies remain uncertain. Trailing
+    diagnostics are excluded from path comparisons.
+
+    An outside path with uncertain lookup evidence produces a medium risk indicator
+    and ErrInconclusive. This includes an unclear baseline lookup. Observations
+    survive later probe failures. An incomplete check alone produces no finding.
+    A clearly contained path with unfamiliar wording adds no uncertainty. An unclear
+    baseline still leaves the check incomplete. Findings omit returned paths,
+    markers, IDs, credentials, and response text.
+
+    A completed text baseline without a resolved path skips that parameter and
+    continues to later approved candidates. Baseline HTTP 400, 403, 404, and 422
+    responses also skip that parameter and retain an incomplete result. These
+    statuses on payloads allow later encodings and candidates to run. A later
+    escape can be confirmed when its own baseline and lookup evidence are complete.
+    Unrelated incomplete parameters still leave the overall scan incomplete.
+    Transport failures, HeaderMismatch, other HTTP errors (including 429 and 5xx),
+    malformed replies, incomplete results, and empty or non-text content stop later
+    candidates on that wire. Existing backend errors after a valid baseline that
+    provide no path can still be ignored.
     Parameters past the limit of eight per wire are reported as not tested.
     The error also lists any tools still awaiting approval.
 

@@ -336,12 +336,12 @@ func traversalPayloads(canary string) []traversalPayload {
 func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *attack.HTTPClient, session mcpSession, randID string, cand traversalCandidate) (*attack.Finding, string, bool) {
 	canary := "batesian-" + randID
 
-	baselineText, reason, _, _ := callPathTool(ctx, client, session, 10, cand, canary)
+	baselineText, reason, requestRejected, baselineError := callPathTool(ctx, client, session, 10, cand, canary)
 	if reason != "" {
-		return nil, "baseline returned " + reason, false
+		return nil, "baseline returned " + reason, requestRejected
 	}
-	baselinePath, baselineLookup := leakedPath(baselineText, canary)
-	if !resolvedAbsolute(baselinePath) {
+	baselinePath, baselineLookup, baselineDiagnostic := leakedPath(baselineText, canary, baselineError)
+	if !resolvedAbsolute(baselinePath) || hasTraversalRefusal(baselineDiagnostic, baselineDiagnostic, baselineLookup) {
 		return nil, "baseline did not disclose a resolved absolute path", true
 	}
 
@@ -352,7 +352,7 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 		unresolved = append(unresolved, "baseline lookup was unclear")
 	}
 	for _, probe := range traversalPayloads(canary) {
-		text, reason, requestRejected, _ := callPathTool(ctx, client, session, nextID, cand, probe.value)
+		text, reason, requestRejected, isError := callPathTool(ctx, client, session, nextID, cand, probe.value)
 		nextID++
 		if requestRejected {
 			unresolved = append(unresolved, probe.label+" ("+reason+")")
@@ -362,7 +362,10 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 			return observation, probe.label + " returned " + reason, false
 		}
 
-		path, lookup := leakedPath(text, canary)
+		path, lookup, diagnostic := leakedPath(text, canary, isError)
+		if hasTraversalRefusal(diagnostic, baselineDiagnostic, lookup) {
+			continue
+		}
 		if !resolvedAbsolute(path) {
 			// Either nothing was disclosed, or the server merely echoed the
 			// caller's input back with its dot-dot segments intact. An echo is
@@ -376,9 +379,11 @@ func (e *ToolParamTraversalExecutor) probeTool(ctx context.Context, client *atta
 			continue
 		}
 		if !lookup || !baselineLookup {
-			unresolved = append(unresolved, probe.label+" (lookup evidence was unclear)")
-			if escaped && observation == nil {
-				observation = e.finding(session.Endpoint, cand, probe.label, false)
+			if escaped {
+				unresolved = append(unresolved, probe.label+" (lookup evidence was unclear)")
+				if observation == nil {
+					observation = e.finding(session.Endpoint, cand, probe.label, false)
+				}
 			}
 			continue
 		}
@@ -409,13 +414,28 @@ func resolvedAbsolute(p string) bool {
 // remain observations, even when their wording does not establish a lookup.
 var failedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|not exist|doesn't exist|not found|cannot be found|not be found|is not a (file|directory)|(cannot|can't|could not|couldn't|unable to) (find|locate)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
-// Explicit path refusals take precedence over missing-file wording. A mere
-// mention of an allowed root, or an OS permission error, is not containment.
-var traversalRefusal = regexp.MustCompile(`(?i)\b(outside (the )?(allowed|permitted|sandbox|root)|not (in|within) (the )?(allowed|permitted)|not found in (the )?(allowed|permitted)|access denied|request refused|rejected|not allowed|not permitted|isn't permitted|escapes (the )?(sandbox|root|allowed)|must be within)\b`)
+// Definite missing-file errors can share boilerplate refusal text with the control.
+var definiteFailedLookup = regexp.MustCompile(`(?i)\b(no such (file|directory|path)|enoent|errno[ =]?2|FileNotFoundError|NoSuchFileException)\b`)
 
-// leakedPath returns a correlated path and whether its diagnostic establishes a
-// lookup. Trim diagnostics before comparing paths, including prefixed errors.
-func leakedPath(text, canary string) (string, bool) {
+// OS permission errors alone are not containment.
+var traversalRefusal = regexp.MustCompile(`(?i)\b(outside (of )?(the )?(allowed|permitted|sandbox|root|workspace|base|project)|not (in|within) (the )?(allowed|permitted|workspace|base|project)|(not found|not exist|doesn't exist) in (the )?(allowed|permitted|sandbox|root|workspace|base|project)|access denied by path validation|request refused|rejected|not allowed|not permitted|isn't permitted|escapes (the )?(sandbox|root|allowed)|must be within|(path )?traversal (detected|blocked))\b`)
+
+func hasTraversalRefusal(diagnostic, baselineDiagnostic string, lookup bool) bool {
+	diagnostic = strings.ReplaceAll(strings.ToLower(diagnostic), "operation not permitted", "")
+	baselineDiagnostic = strings.ToLower(baselineDiagnostic)
+	for _, refusal := range traversalRefusal.FindAllString(diagnostic, -1) {
+		// Shared boilerplate cannot override a definite missing-file error.
+		if lookup && definiteFailedLookup.MatchString(diagnostic) && strings.Contains(baselineDiagnostic, refusal) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// leakedPath returns a correlated path, lookup evidence, and message diagnostics.
+// Trim diagnostics before comparing paths, including prefixed errors.
+func leakedPath(text, canary string, isError bool) (string, bool, string) {
 	for _, line := range strings.Split(text, "\n") {
 		if !strings.Contains(line, canary) {
 			continue
@@ -444,13 +464,11 @@ func leakedPath(text, canary string) (string, bool) {
 			trimmed = trimmed[:end+i]
 		}
 		diagnostic := strings.ReplaceAll(line, trimmed, "")
-		if traversalRefusal.MatchString(diagnostic) {
-			return "", false
-		}
-		// A bare resolved path is the message used by NoSuchFileException.
-		return trimmed, lookupFailed || failedLookup.MatchString(diagnostic) || strings.TrimSpace(line) == trimmed
+		// NoSuchFileException can return only a path. A successful echo cannot prove a lookup.
+		lookup := lookupFailed || failedLookup.MatchString(diagnostic) || (isError && strings.TrimSpace(line) == trimmed)
+		return trimmed, lookup, strings.ReplaceAll(text, trimmed, "")
 	}
-	return "", false
+	return "", false, text
 }
 
 // looksLikePath reports whether s resembles a filesystem path: absolute POSIX,
