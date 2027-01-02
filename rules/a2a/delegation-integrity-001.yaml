@@ -27,12 +27,21 @@ info:
       2. Send an unauthenticated follow-up and read A's task history. A stored
          message indicates an open control plane, even if the send returned an
          error. Otherwise proceed to B and recheck the anonymous marker before
-         reporting. If this control gets no verdict, a later match is reported as
-         an indicator and the check is incomplete.
+         reporting. A later stored anonymous message settles an unanswered
+         control. Unrelated setup failures remain incomplete.
       3. Continue A's task as principal B with a unique follow-up message. Read
          A's task as A and confirm the user-role message text in its history,
          regardless of the send response. An accepted send or response echoing
          A's task/context ID is not sufficient evidence.
+
+    Each wire uses distinct probe text. A high confirmed finding requires an
+    anonymous denial on a wire with a verified B write and a completed final
+    history check. A failed alternate control keeps the check incomplete without
+    lowering confidence in a completed control. An acknowledged anonymous send
+    may still be queued. If it remains unresolved, the verified B write is a
+    medium indicator and the check is incomplete. The same applies if the matching
+    control gets no verdict or the final history check cannot finish. Manually
+    verify that anonymous callers are rejected.
 
     The rule confirms cross-principal input in the owner's task history, not
     downstream execution. Review explicit delegation grants before treating B

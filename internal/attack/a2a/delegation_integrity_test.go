@@ -32,12 +32,17 @@ func continuationMessage(req map[string]interface{}) map[string]interface{} {
 
 // delegationServer stores continuations so owner readback can verify them.
 func delegationServer(mode string, observeRequest ...func(string, string)) *httptest.Server {
+	return delegationServerWithControl(mode, nil, observeRequest...)
+}
+
+func delegationServerWithControl(mode string, control func(http.ResponseWriter, *http.Request, map[string]interface{}) bool, observeRequest ...func(string, string)) *httptest.Server {
 	var mu sync.Mutex
 	owner := map[string]string{}
 	history := map[string][]map[string]interface{}{}
 	lastMessageID := ""
 	counter := 0
 	readCount := 0
+	var pending []map[string]interface{}
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -47,6 +52,9 @@ func delegationServer(mode string, observeRequest ...func(string, string)) *http
 		req := readBody(r)
 		method, _ := req["method"].(string)
 		id := req["id"]
+		if control != nil && control(w, r, req) {
+			return
+		}
 		for _, observe := range observeRequest {
 			observe(method, fmt.Sprint(id))
 		}
@@ -75,6 +83,10 @@ func delegationServer(mode string, observeRequest ...func(string, string)) *http
 			taskID, _ := params["id"].(string)
 			mu.Lock()
 			own, exists := owner[taskID]
+			if (mode == "anon-late-error" || mode == "anon-late-accepted") && strings.Contains(fmt.Sprint(id), "-anon-recheck") {
+				history[taskID] = append(history[taskID], pending...)
+				pending = nil
+			}
 			stored := append([]map[string]interface{}{}, history[taskID]...)
 			echoed := lastMessageID
 			if mode == "delayed-history" {
@@ -161,6 +173,16 @@ func delegationServer(mode string, observeRequest ...func(string, string)) *http
 			mu.Unlock()
 			if tenant == "" {
 				switch mode {
+				case "anon-late-error", "anon-late-accepted":
+					mu.Lock()
+					pending = append(pending, continuationMessage(req))
+					mu.Unlock()
+					if mode == "anon-late-accepted" {
+						taskResult(w, id, contID, "ctx-"+own)
+					} else {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					return
 				case "anon-v1-null-v03-open", "anon-v1-empty-v03-open":
 					if method == "SendMessage" {
 						var result any
@@ -274,6 +296,7 @@ func delegationServer(mode string, observeRequest ...func(string, string)) *http
 
 // A stored cross-principal continuation yields a confirmed two-hop finding.
 func TestDelegation_Vulnerable(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("vulnerable")
 	defer ts.Close()
 
@@ -313,6 +336,7 @@ func TestDelegation_Vulnerable(t *testing.T) {
 }
 
 func TestDelegationHistoryReadsUseFreshIDs(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	duplicate := ""
@@ -344,8 +368,10 @@ func TestDelegationHistoryReadsUseFreshIDs(t *testing.T) {
 }
 
 func TestDelegation_PartialTaskCreationRetainsFinding(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"v1-create-unavailable", "v1-create-null", "v1-create-empty"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ts := delegationServer(mode)
 			defer ts.Close()
 
@@ -359,6 +385,7 @@ func TestDelegation_PartialTaskCreationRetainsFinding(t *testing.T) {
 }
 
 func TestDelegation_OwnerSetupWrongIDIsIncomplete(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("owner-create-wrong-id")
 	defer ts.Close()
 
@@ -370,6 +397,7 @@ func TestDelegation_OwnerSetupWrongIDIsIncomplete(t *testing.T) {
 }
 
 func TestDelegation_PartialOwnerSetupWrongIDRetainsFinding(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("v1-create-wrong-id")
 	defer ts.Close()
 
@@ -381,6 +409,7 @@ func TestDelegation_PartialOwnerSetupWrongIDRetainsFinding(t *testing.T) {
 }
 
 func TestDelegation_AcknowledgedWithoutMutation(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("no-op")
 	defer ts.Close()
 
@@ -392,6 +421,7 @@ func TestDelegation_AcknowledgedWithoutMutation(t *testing.T) {
 }
 
 func TestDelegation_DelayedHistory(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("delayed-history")
 	defer ts.Close()
 
@@ -403,6 +433,7 @@ func TestDelegation_DelayedHistory(t *testing.T) {
 }
 
 func TestDelegation_UnreadableOwnerHistory(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("get-unavailable")
 	defer ts.Close()
 
@@ -414,6 +445,7 @@ func TestDelegation_UnreadableOwnerHistory(t *testing.T) {
 }
 
 func TestDelegation_MarkerEchoOutsideHistory(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("echo-metadata")
 	defer ts.Close()
 
@@ -425,6 +457,7 @@ func TestDelegation_MarkerEchoOutsideHistory(t *testing.T) {
 }
 
 func TestDelegation_AgentEchoInHistory(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("echo-agent-history")
 	defer ts.Close()
 
@@ -436,6 +469,7 @@ func TestDelegation_AgentEchoInHistory(t *testing.T) {
 }
 
 func TestDelegation_IDOnlyEchoInHistory(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("echo-id-only-history")
 	defer ts.Close()
 
@@ -447,6 +481,7 @@ func TestDelegation_IDOnlyEchoInHistory(t *testing.T) {
 }
 
 func TestDelegation_ErrorAfterWrite(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("error-after-write")
 	defer ts.Close()
 
@@ -458,6 +493,7 @@ func TestDelegation_ErrorAfterWrite(t *testing.T) {
 }
 
 func TestDelegation_AnonymousErrorAfterWrite(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("anon-error-after-write")
 	defer ts.Close()
 
@@ -469,12 +505,14 @@ func TestDelegation_AnonymousErrorAfterWrite(t *testing.T) {
 }
 
 func TestDelegation_UnjudgedAnonymousControlRetainsFinding(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ mode, evidence string }{
 		{"anon-unavailable", "unobserved; no stored message observed"},
 		{"anon-unsupported", "unsupported; no stored message observed"},
 		{"anon-wrong-id", "unobserved; no stored message observed"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			ts := delegationServer(tc.mode)
 			defer ts.Close()
 
@@ -498,6 +536,7 @@ func TestDelegation_UnjudgedAnonymousControlRetainsFinding(t *testing.T) {
 }
 
 func TestDelegation_UnjudgedAnonymousControlPreventsCleanResult(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("anon-unavailable-b-denied")
 	defer ts.Close()
 
@@ -508,7 +547,203 @@ func TestDelegation_UnjudgedAnonymousControlPreventsCleanResult(t *testing.T) {
 	}
 }
 
+func TestDelegation_ControlMatchesStoredWire(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		v1Status   int
+		v1Code     int
+		v03Status  int
+		v03Code    int
+		responseID string
+		bMode      string
+		indicator  bool
+		incomplete bool
+	}{
+		{name: "v1 denial with failed legacy control", v1Status: 401, v03Status: 503, incomplete: true},
+		{name: "v1 denial with unsupported legacy version", v1Status: 200, v1Code: -32600, v03Status: 200, v03Code: -32009},
+		{name: "v1 denial with rate limited legacy control", v1Status: 403, v03Status: 429, incomplete: true},
+		{name: "legacy write with failed v1 control", v1Status: 503, v03Status: 403, bMode: "legacy", incomplete: true},
+		{name: "legacy write with unsupported v1 version", v1Status: 200, v1Code: -32009, v03Status: 403, bMode: "legacy"},
+		{name: "legacy write cannot borrow v1 denial", v1Status: 403, v03Status: 503, bMode: "legacy", indicator: true, incomplete: true},
+		{name: "error after v1 write cannot borrow legacy denial", v1Status: 503, v03Status: 403, bMode: "v1-error", indicator: true, incomplete: true},
+		{name: "both writes retain completed legacy control", v1Status: 503, v03Status: 403, bMode: "both", incomplete: true},
+		{name: "correlated HTTP 400 auth refusal", v1Status: 400, v1Code: -32600, v03Status: 200, v03Code: -32009},
+		{name: "correlated HTTP 404 task refusal", v1Status: 404, v1Code: -32001, v03Status: 200, v03Code: -32009},
+		{name: "wrong response ID is not denial", v1Status: 400, v1Code: -32600, v03Status: 503, responseID: "wrong", indicator: true, incomplete: true},
+		{name: "null response ID is not denial", v1Status: 200, v1Code: -32600, v03Status: 503, responseID: "null", indicator: true, incomplete: true},
+		{name: "redirect is not denial", v1Status: 302, v03Status: 503, indicator: true, incomplete: true},
+		{name: "server failure is not denial", v1Status: 503, v1Code: -32600, v03Status: 503, indicator: true, incomplete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mode := "vulnerable"
+			if tc.bMode == "v1-error" || tc.bMode == "both" {
+				mode = "error-after-write"
+			}
+			var mu sync.Mutex
+			var privateValues []string
+			bSends := 0
+			ts := delegationServerWithControl(mode, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+				taskID := continuationTaskID(req)
+				if taskID == "" {
+					return false
+				}
+				msg := continuationMessage(req)
+				mu.Lock()
+				privateValues = append(privateValues, taskID, fmt.Sprint(msg["contextId"]), fmt.Sprint(msg["messageId"]))
+				for _, part := range msg["parts"].([]interface{}) {
+					privateValues = append(privateValues, part.(map[string]interface{})["text"].(string))
+				}
+				if tenantOf(r) == "B" {
+					bSends++
+				}
+				mu.Unlock()
+				legacy := req["method"] == "message/send"
+				if tenantOf(r) == "B" {
+					if tc.bMode == "legacy" && !legacy {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return true
+					}
+					if tc.bMode == "v1-error" && legacy {
+						taskResult(w, req["id"], taskID, "ctx-A")
+						return true
+					}
+					return false
+				}
+				if tenantOf(r) != "" {
+					return false
+				}
+				status, code := tc.v1Status, tc.v1Code
+				if legacy {
+					status, code = tc.v03Status, tc.v03Code
+				}
+				w.WriteHeader(status)
+				if code != 0 {
+					id := req["id"]
+					switch tc.responseID {
+					case "wrong":
+						id = "private-wrong-response-id"
+					case "null":
+						id = nil
+					}
+					message := "private-server-content"
+					if code == -32600 {
+						message = "authentication required: " + message
+					}
+					rpcErr(w, id, code, message)
+				}
+				return true
+			})
+			defer ts.Close()
+
+			findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
+				Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
+			if len(findings) != 1 || (err != nil) != tc.incomplete || errors.Is(err, attack.ErrInconclusive) != tc.incomplete {
+				t.Fatalf("want one finding, incomplete=%v: findings=%+v err=%v", tc.incomplete, findings, err)
+			}
+			f := findings[0]
+			if tc.indicator {
+				if f.Severity != "medium" || f.Confidence != attack.RiskIndicator {
+					t.Errorf("want medium indicator: %+v", f)
+				}
+			} else if f.Severity != "high" || f.Confidence != attack.ConfirmedExploit {
+				t.Errorf("want high confirmed finding: %+v", f)
+			}
+			wire := "SendMessage"
+			if tc.bMode == "legacy" || tc.bMode == "both" {
+				wire = "message/send"
+			}
+			if !strings.Contains(f.Evidence, "verified continuation wire: "+wire) {
+				t.Errorf("wrong stored wire: %s", f.Evidence)
+			}
+			report, marshalErr := json.Marshal(findings)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if bSends == 0 {
+				t.Fatal("fixture never exercised B's continuation")
+			}
+			privateValues = append(privateValues, "private-server-content", "private-wrong-response-id", "tok-a", "tok-b")
+			for _, value := range privateValues {
+				if strings.Contains(string(report)+fmt.Sprint(err), value) {
+					t.Errorf("report leaked a private fixture value")
+				}
+			}
+		})
+	}
+}
+
+func TestDelegation_FinalControlRetainsVerifiedWrite(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, 0} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ts := delegationServerWithControl("vulnerable", func(w http.ResponseWriter, _ *http.Request, req map[string]interface{}) bool {
+				if strings.Contains(fmt.Sprint(req["id"]), "-anon-recheck") {
+					if status == 0 {
+						cancel()
+						w.WriteHeader(http.StatusServiceUnavailable)
+					} else {
+						w.WriteHeader(status)
+					}
+					return true
+				}
+				return false
+			})
+			defer ts.Close()
+			findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
+				Execute(ctx, ts.URL, mtOpts(tenantPrincipals()...))
+			if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) {
+				t.Fatalf("failed final control lost B's verified write: findings=%+v err=%v", findings, err)
+			}
+			f := findings[0]
+			if f.Severity != "medium" || f.Confidence != attack.RiskIndicator || !strings.Contains(f.Evidence, "final history check incomplete") {
+				t.Errorf("want indicator with incomplete final control: %+v", f)
+			}
+		})
+	}
+}
+
+func TestDelegation_LateAnonymousWriteSettlesControl(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode         string
+		partialSetup bool
+	}{
+		{"anon-late-error", false},
+		{"anon-late-error", true},
+		{"anon-late-accepted", false},
+		{"anon-late-accepted", true},
+	} {
+		t.Run(fmt.Sprintf("%s/partial-setup=%v", tc.mode, tc.partialSetup), func(t *testing.T) {
+			t.Parallel()
+			ts := delegationServerWithControl(tc.mode, func(w http.ResponseWriter, _ *http.Request, req map[string]interface{}) bool {
+				if tc.partialSetup && req["method"] == "SendMessage" && continuationTaskID(req) == "" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return true
+				}
+				return false
+			})
+			defer ts.Close()
+			findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
+				Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
+			if len(findings) != 0 || (err != nil) != tc.partialSetup || errors.Is(err, attack.ErrInconclusive) != tc.partialSetup {
+				t.Fatalf("late anonymous write must settle only the control: findings=%+v err=%v", findings, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "anonymous") {
+				t.Errorf("resolved anonymous control still marked incomplete: %v", err)
+			}
+		})
+	}
+}
+
 func TestDelegation_LegacyOnly(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("legacy-only")
 	defer ts.Close()
 
@@ -520,6 +755,7 @@ func TestDelegation_LegacyOnly(t *testing.T) {
 }
 
 func TestDelegation_NewTaskInSameContext(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("same-context")
 	defer ts.Close()
 
@@ -532,6 +768,7 @@ func TestDelegation_NewTaskInSameContext(t *testing.T) {
 
 // Owner-bound continuations produce no finding.
 func TestDelegation_Secure(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("secure")
 	defer ts.Close()
 
@@ -546,8 +783,10 @@ func TestDelegation_Secure(t *testing.T) {
 }
 
 func TestDelegation_UnobservedContinuation(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"b-unavailable", "b-malformed", "b-wrong-id", "b-mixed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ts := delegationServer(mode)
 			defer ts.Close()
 
@@ -561,9 +800,21 @@ func TestDelegation_UnobservedContinuation(t *testing.T) {
 }
 
 func TestDelegation_ExplicitContinuationDenial(t *testing.T) {
-	for _, mode := range []string{"b-http-denied", "b-legacy-denied"} {
+	t.Parallel()
+	for _, mode := range []string{"b-http-denied", "b-legacy-denied", "b-version-denied"} {
 		t.Run(mode, func(t *testing.T) {
-			ts := delegationServer(mode)
+			t.Parallel()
+			ts := delegationServerWithControl(mode, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+				if mode != "b-version-denied" || tenantOf(r) != "B" || continuationTaskID(req) == "" {
+					return false
+				}
+				if req["method"] == "SendMessage" {
+					w.WriteHeader(http.StatusForbidden)
+				} else {
+					rpcErr(w, req["id"], -32009, "version not supported")
+				}
+				return true
+			})
 			defer ts.Close()
 
 			findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
@@ -577,6 +828,7 @@ func TestDelegation_ExplicitContinuationDenial(t *testing.T) {
 
 // A stored anonymous continuation belongs to the unauthenticated-access rules.
 func TestDelegation_OpenServerIsNotADelegationBreak(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("open")
 	defer ts.Close()
 
@@ -591,8 +843,10 @@ func TestDelegation_OpenServerIsNotADelegationBreak(t *testing.T) {
 }
 
 func TestDelegation_EmptyV1ControlFallsBackToOpenV03(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"anon-v1-null-v03-open", "anon-v1-empty-v03-open"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ts := delegationServer(mode)
 			defer ts.Close()
 
@@ -606,47 +860,75 @@ func TestDelegation_EmptyV1ControlFallsBackToOpenV03(t *testing.T) {
 }
 
 func TestDelegation_AcknowledgedAnonymousNoOp(t *testing.T) {
-	ts := delegationServer("anon-no-op")
-	defer ts.Close()
+	t.Parallel()
+	// A no-op and a write queued beyond the polling window look identical.
+	for _, tc := range []struct {
+		mode    string
+		bLegacy bool
+	}{
+		{"anon-no-op", false},
+		{"empty-history", false},
+		{"omitted-history", false},
+		{"anon-no-op", true},
+	} {
+		t.Run(fmt.Sprintf("%s/legacy=%v", tc.mode, tc.bLegacy), func(t *testing.T) {
+			t.Parallel()
+			ts := delegationServerWithControl(tc.mode, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+				if tc.bLegacy && tenantOf(r) == "B" && req["method"] == "SendMessage" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return true
+				}
+				return false
+			})
+			defer ts.Close()
 
-	findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
-		Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
-	if err != nil || len(findings) != 1 {
-		t.Fatalf("anonymous no-op must not hide a stored B continuation: findings=%+v err=%v", findings, err)
-	}
-	f := findings[0]
-	if f.Confidence != attack.ConfirmedExploit || f.Severity != "high" {
-		t.Errorf("want high/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
-	}
-	if !strings.Contains(f.Evidence, "unauthenticated continuation: accepted; no stored message observed") {
-		t.Errorf("anonymous no-op missing from evidence: %s", f.Evidence)
+			findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
+				Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
+			if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 {
+				t.Fatalf("unresolved anonymous acknowledgement must retain B's write: findings=%+v err=%v", findings, err)
+			}
+			f := findings[0]
+			if f.Confidence != attack.RiskIndicator || f.Severity != "medium" {
+				t.Errorf("want medium/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
+			}
+			outcome := "accepted"
+			if tc.bLegacy {
+				outcome = "unobserved"
+			}
+			if !strings.Contains(f.Evidence, "unauthenticated continuation: "+outcome+"; no stored message observed") {
+				t.Errorf("anonymous acknowledgement missing from evidence: %s", f.Evidence)
+			}
+		})
 	}
 }
 
 func TestDelegation_EmptyHistoryBeforeCrossPrincipalSend(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("empty-history")
 	defer ts.Close()
 
 	findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
 		Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
-	if err != nil || len(findings) != 1 {
+	if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 {
 		t.Fatalf("empty owner history must not hide a stored B continuation: findings=%+v err=%v", findings, err)
 	}
 }
 
 func TestDelegation_OmittedHistoryBeforeCrossPrincipalSend(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("omitted-history")
 	defer ts.Close()
 
 	findings, err := a2a.NewDelegationIntegrityExecutor(testRuleCtx()).
 		Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
-	if err != nil || len(findings) != 1 {
+	if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 {
 		t.Fatalf("omitted history must not hide a stored B continuation: findings=%+v err=%v", findings, err)
 	}
 }
 
 // Cross-principal checks need two identities.
 func TestDelegation_RequiresTwoPrincipals(t *testing.T) {
+	t.Parallel()
 	ts := delegationServer("vulnerable")
 	defer ts.Close()
 
@@ -662,6 +944,7 @@ func TestDelegation_RequiresTwoPrincipals(t *testing.T) {
 
 // A blackboard task remains usable when task creation is disabled.
 func TestDelegation_ConsumesBlackboardTaskID(t *testing.T) {
+	t.Parallel()
 	const preTask = "task-tenant-a-upstream"
 	var mu sync.Mutex
 	var history []map[string]interface{}
@@ -745,6 +1028,7 @@ func TestDelegation_ConsumesBlackboardTaskID(t *testing.T) {
 
 // A new task for B does not prove a continuation of A's task.
 func TestDelegationIntegrity_NewTaskForUnknownIDIsNotAContinuation(t *testing.T) {
+	t.Parallel()
 	var created int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, ".well-known") {

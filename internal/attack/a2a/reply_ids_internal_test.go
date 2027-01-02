@@ -78,8 +78,8 @@ func TestDelegationRejectsReplayedContinuation(t *testing.T) {
 	defer server.Close()
 	outcome := NewDelegationIntegrityExecutor(attack.RuleContext{}).continueTask(
 		context.Background(), replayClient(server.URL), server.URL, nil, "task-1", "ctx-1", "marker")
-	if outcome != continuationUnobserved {
-		t.Fatalf("replayed continuation outcome = %v, want unobserved", outcome)
+	if len(outcome) != 2 || outcome[0] != continuationUnsupported || outcome[1] != continuationUnobserved {
+		t.Fatalf("replayed continuation outcomes = %v, want [unsupported unobserved]", outcome)
 	}
 	assertDistinctReplayIDs(t, *ids)
 }

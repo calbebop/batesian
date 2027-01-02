@@ -136,7 +136,7 @@ report them not tested against a secured agent, and say so.
 | `a2a-grpc-task-access-001` | [gRPC Cross-Tenant Task Disclosure](#a2a-grpc-task-access-001) | High / Medium | confirmed / indicator | CWE-639 |
 | `a2a-grpc-push-config-001` | [gRPC Push Config Isolation](#a2a-grpc-push-config-001) | High | indicator / policy-confirmed | CWE-639 |
 | `a2a-grpc-push-callback-auth-001` | [gRPC Push Callback Authentication](#a2a-grpc-push-callback-auth-001) | High | confirmed | CWE-345 |
-| `a2a-delegation-integrity-001` | [Delegation Chain-of-Custody Break](#a2a-delegation-integrity-001) | High | confirmed | CWE-863 |
+| `a2a-delegation-integrity-001` | [Delegation Chain-of-Custody Break](#a2a-delegation-integrity-001) | High / Medium | confirmed / indicator | CWE-863 |
 | `a2a-context-fixation-001` | [Context ID Fixation](#a2a-context-fixation-001) | High | confirmed | CWE-384 |
 | `a2a-card-trust-001` | [Agent Card Trust Consistency and Cache Policy](#a2a-card-trust-001) | High / Medium / Low | indicator | CWE-345 |
 | `a2a-extension-downgrade-001` | [Required-Extension Downgrade / Fail-Open](#a2a-extension-downgrade-001) | High | confirmed | CWE-636 |
@@ -552,7 +552,7 @@ may remain. Callback URLs, task IDs, and credentials are omitted from findings.
 
 ### a2a-delegation-integrity-001
 
-**Delegation Chain-of-Custody Break (Wrong-Principal Continuation)** | Severity: High | CWE-863
+**Delegation Chain-of-Custody Break (Wrong-Principal Continuation)** | Severity: High / Medium | CWE-863
 
 A **chained CONSUMER** rule - the first rule that consumes another rule's
 blackboard output. It declares `Requires(task-id)`, so the engine runs it
@@ -563,15 +563,23 @@ task. Needs two principals with valid, distinct credentials.
 It tests whether a delegated / multi-hop task is re-bound to its owning principal
 on each hop. It obtains A's task, sends an unauthenticated control message, then
 sends a unique follow-up as principal B. A **confirmed** finding requires that
-B's user-role message text appear in A's task history when read back as A,
-regardless of the send response. A response that
+B's user-role message text appear in A's task history when read back as A.
+The anonymous send must be denied on the same wire, and the final control read
+must finish. Each wire uses its own probe text. A failed alternate control keeps
+the check incomplete without lowering confidence in a completed control.
+The send response alone does not prove a write. A response that
 only names A's task or shares its `contextId` is insufficient: it may be a
 no-op or a new task. If A's history cannot verify an accepted send, the result
 is inconclusive. If the unauthenticated message is stored, the rule leaves the
-case to the unauthenticated task-access checks. If the unauthenticated control
-gets no verdict, the finding is a medium indicator and the check is incomplete.
+case to the unauthenticated task-access checks. This also settles an earlier
+unanswered control. Any unrelated task-creation failure remains incomplete.
+An acknowledged anonymous send may still be queued. If its write is not observed,
+the finding is a medium indicator and the check is incomplete. The same applies
+when the matching control gets no verdict or the final history check cannot finish.
+The verified B write is retained. Verify that anonymous callers are rejected.
 The finding proves stored cross-principal input, not downstream execution or
-absence of a valid delegation grant. Its provenance records whether A's task came from an upstream rule.
+absence of a valid delegation grant. Review B's delegation grants.
+Its provenance records whether A's task came from an upstream rule.
 Findings retain the verified owner, caller, and task origin without copying
 task or context IDs or the probe message.
 
