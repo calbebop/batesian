@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
@@ -30,7 +31,22 @@ func NewSSEResumeReplayExecutor(r attack.RuleContext) *SSEResumeReplayExecutor {
 	return &SSEResumeReplayExecutor{rule: r}
 }
 
-type sseEvent struct{ id, data string }
+type sseEvent struct {
+	id, data string
+	ready    bool
+}
+
+type sseSample struct {
+	events []sseEvent
+	status int
+	err    error
+}
+
+type sseResumeResult struct {
+	matched bool
+	private bool
+	reason  string
+}
 
 const (
 	maxSSECollectBytes  = 4 << 20
@@ -44,6 +60,7 @@ func (e *SSEResumeReplayExecutor) Execute(ctx context.Context, target string, op
 	vars := attack.NewVars(target, opts.OOBListenerURL)
 	client := attack.NewUnauthHTTPClient(opts, vars)
 	raw := rawSSEClient(opts)
+	defer raw.CloseIdleConnections()
 
 	principalA := taskPrincipal{token: opts.Token}
 	principalB := principalA
@@ -120,38 +137,83 @@ func (e *SSEResumeReplayExecutor) probe(ctx context.Context, client *attack.HTTP
 	bEvents, bStatus, bErr := e.sseCollect(ctx, raw, ep, principalB, sessionB, "")
 	bCheckpoint, bMarkers, bSourceReason := sseSource(ctx, bEvents, bStatus, bErr, sessionB.SessionID, "B")
 
-	var confirmed, indicators []string
-	var incomplete []string
-	// Event IDs are opaque, so use each source stream's checkpoint verbatim.
-	for _, direction := range []struct {
-		source, receiver, checkpoint, sourceReason string
-		principal                                  taskPrincipal
-		session                                    mcpSession
-		markers                                    map[string]string
-		received                                   []sseEvent
-		receivedComplete                           bool
-	}{
-		{"A", "B", aCheckpoint, aSourceReason, principalB, sessionB, aMarkers, bEvents, completeSSEControl(ctx, bEvents, bStatus, bErr)},
-		{"B", "A", bCheckpoint, bSourceReason, principalA, sessionA, bMarkers, aEvents, completeSSEControl(ctx, aEvents, aStatus, aErr)},
-	} {
-		if direction.sourceReason != "" {
-			incomplete = append(incomplete, direction.sourceReason)
+	// Finish both resumes before an ordinary GET can evict either checkpoint.
+	principals := [2]taskPrincipal{principalA, principalB}
+	sessions := [2]mcpSession{sessionA, sessionB}
+	checkpoints := [2]string{aCheckpoint, bCheckpoint}
+	markers := [2]map[string]string{aMarkers, bMarkers}
+	sourceReasons := [2]string{aSourceReason, bSourceReason}
+	live := [2]bool{
+		usableSSESource(ctx, aStatus, aErr),
+		usableSSESource(ctx, bStatus, bErr),
+	}
+	var first [2]sseResumeResult
+	for source := range first {
+		if checkpoints[source] == "" || len(markers[source]) == 0 {
 			continue
 		}
-		matched, controlled, reason := e.resumeAcross(ctx, raw, ep, direction.principal, direction.session,
-			direction.checkpoint, direction.markers, direction.received, direction.receivedComplete)
-		if matched {
-			if controlled {
-				confirmed = append(confirmed, direction.source+" to "+direction.receiver)
-			} else {
-				indicators = append(indicators, direction.source+" to "+direction.receiver)
+		receiver := 1 - source
+		first[source] = e.resumeAcross(ctx, raw, ep, principals[receiver], sessions[receiver],
+			checkpoints[source], markers[source], nil, live[receiver])
+	}
+	var second [2]sseSample
+	var replayed [2]sseResumeResult
+	if first[0].matched || first[1].matched {
+		second = e.capturePair(ctx, raw, ep, principals, sessions)
+		checkpoints = [2]string{}
+		for source := range checkpoints {
+			if !first[source].matched {
+				continue
 			}
+			var eligible []sseEvent
+			for _, event := range second[source].events {
+				if event.ready {
+					eligible = append(eligible, event)
+				}
+			}
+			checkpoints[source], markers[source], _ = sseSource(ctx, eligible,
+				second[source].status, second[source].err, sessions[source].SessionID, "")
 		}
-		if reason != "" {
-			incomplete = append(incomplete, "session "+direction.receiver+" SSE resume of "+direction.source+"'s stream "+reason)
+		live = [2]bool{
+			usableSSEStream(ctx, second[0].status, second[0].err),
+			usableSSEStream(ctx, second[1].status, second[1].err),
 		}
+		replayed = e.resumePair(ctx, raw, ep, principals, sessions, checkpoints, markers, live, second)
 	}
 
+	var confirmed, indicators, incomplete []string
+	broadcast := false
+	for source, label := range []string{"A to B", "B to A"} {
+		if sourceReasons[source] != "" {
+			incomplete = append(incomplete, sourceReasons[source])
+			continue
+		}
+		if !first[source].matched {
+			if first[source].reason != "" {
+				incomplete = append(incomplete, first[source].reason)
+			}
+			continue
+		}
+		receiver := 1 - source
+		controlComplete := errors.Is(second[receiver].err, errSSEWindowComplete) &&
+			completeSSEControl(ctx, second[receiver].events, second[receiver].status, second[receiver].err)
+		result := replayed[source]
+		if result.matched && result.reason == "" && controlComplete &&
+			usableSSEStream(ctx, second[source].status, second[source].err) {
+			if result.private {
+				confirmed = append(confirmed, label)
+			} else {
+				broadcast = true
+			}
+			continue
+		}
+		// Failure to confirm never erases a sequential replay observation.
+		indicators = append(indicators, label)
+		incomplete = append(incomplete, "sequential replay matched; concurrent capture or resume did not complete")
+	}
+	if broadcast && len(confirmed) == 0 && len(indicators) == 0 {
+		incomplete = append(incomplete, "matching data also appeared on the concurrent receiving stream")
+	}
 	var findings []attack.Finding
 	if len(confirmed) > 0 {
 		findings = append(findings, e.replayFinding(ep, confirmed, true))
@@ -167,7 +229,7 @@ func sseSource(ctx context.Context, events []sseEvent, status int, err error, se
 		status == http.StatusNotAcceptable || status == http.StatusNotImplemented {
 		return "", nil, "the server exposed no SSE stream for session " + label
 	}
-	if !usableSSEStream(ctx, status, err) {
+	if !usableSSESource(ctx, status, err) {
 		return "", nil, "session " + label + " SSE stream could not be read"
 	}
 	checkpoint, markers := resumeCheckpoint(events, sessionID)
@@ -187,58 +249,89 @@ func usableSSEStream(ctx context.Context, status int, err error) bool {
 		(err == nil || errors.Is(err, errSSEWindowComplete))
 }
 
+// Source events remain evidence after a deadline. Controls still need completion.
+func usableSSESource(ctx context.Context, status int, err error) bool {
+	return usableSSEStream(ctx, status, err) ||
+		ctx.Err() == nil && status/100 == 2 && errors.Is(err, context.DeadlineExceeded)
+}
+
 func completeSSEControl(ctx context.Context, events []sseEvent, status int, err error) bool {
 	return usableSSEStream(ctx, status, err) &&
 		(len(events) > 0 || errors.Is(err, errSSEWindowComplete))
 }
 
-func (e *SSEResumeReplayExecutor) resumeAcross(ctx context.Context, raw *http.Client, ep string,
-	receiver taskPrincipal, session mcpSession, checkpointID string, markers map[string]string, received []sseEvent, receivedComplete bool) (bool, bool, string) {
-	// An earlier sample can miss a public event. Check the receiver again after
-	// source capture, without a checkpoint, before attributing delivery to replay.
-	control, controlStatus, controlErr := e.sseCollect(ctx, raw, ep, receiver, session, "")
-	controlComplete := completeSSEControl(ctx, control, controlStatus, controlErr)
-	var reasons []string
-	if !receivedComplete {
-		reasons = append(reasons, "initial receiving stream did not complete")
+// capturePair drains both streams independently. Only reads begun after both
+// valid SSE responses arrived can supply a confirmation checkpoint.
+func (e *SSEResumeReplayExecutor) capturePair(ctx context.Context, raw *http.Client, ep string,
+	principals [2]taskPrincipal, sessions [2]mcpSession) [2]sseSample {
+	window, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var ready atomic.Int32
+	var samples [2]sseSample
+	done := make(chan int, 2)
+	for i := range samples {
+		go func(i int) {
+			events, status, err := e.sseRead(ctx, window, raw, ep, principals[i], sessions[i], "", &ready)
+			samples[i] = sseSample{events: events, status: status, err: err}
+			done <- i
+		}(i)
 	}
-	if !controlComplete {
-		reasons = append(reasons, "control without Last-Event-ID did not complete")
+	<-done
+	<-done
+	return samples
+}
+
+// resumePair writes separate result slots and joins both readers before use.
+func (e *SSEResumeReplayExecutor) resumePair(ctx context.Context, raw *http.Client, ep string,
+	principals [2]taskPrincipal, sessions [2]mcpSession, checkpoints [2]string,
+	markers [2]map[string]string, live [2]bool, controls [2]sseSample) [2]sseResumeResult {
+	var results [2]sseResumeResult
+	done := make(chan int, 2)
+	for source := range results {
+		go func(source int) {
+			defer func() { done <- source }()
+			if checkpoints[source] == "" || len(markers[source]) == 0 {
+				return
+			}
+			receiver := 1 - source
+			received := controls[receiver].events
+			results[source] = e.resumeAcross(ctx, raw, ep, principals[receiver],
+				sessions[receiver], checkpoints[source], markers[source], received, live[receiver])
+		}(source)
+	}
+	<-done
+	<-done
+	return results
+}
+
+func (e *SSEResumeReplayExecutor) resumeAcross(ctx context.Context, raw *http.Client, ep string,
+	receiver taskPrincipal, session mcpSession, checkpointID string, markers map[string]string,
+	received []sseEvent, receiverLive bool) sseResumeResult {
+	events, status, err := e.sseCollect(ctx, raw, ep, receiver, session, checkpointID)
+	result := sseResumeResult{}
+	if status == http.StatusConflict || status == http.StatusNotFound && !receiverLive {
+		result.reason = "SSE resume did not establish a live, available receiving session"
+		return result
+	}
+	if refusedSSEStream(status) {
+		return result
 	}
 	shared := make(map[string]bool)
 	for _, event := range received {
 		shared[event.data] = true
 	}
-	for _, event := range control {
-		shared[event.data] = true
-	}
-
-	// A failed control must not suppress a potentially useful replay observation.
-	events, status, err := e.sseCollect(ctx, raw, ep, receiver, session, checkpointID)
-	if status == http.StatusConflict || status == http.StatusNotFound {
-		reasons = append(reasons, "response did not establish a live, available receiving session")
-		return false, false, strings.Join(reasons, "; ")
-	}
-	if refusedSSEStream(status) {
-		return false, false, strings.Join(reasons, "; ")
-	}
-
-	var matched, privateMatch bool
 	for _, event := range events {
 		if marker, ok := markers[event.id]; ok && marker == event.data {
-			matched = true
+			result.matched = true
 			if !shared[event.data] {
-				privateMatch = true
+				result.private = true
 			}
 		}
 	}
-	if !usableSSEStream(ctx, status, err) || (!matched && err != nil) {
-		reasons = append(reasons, "response could not be read completely")
+	if !usableSSEStream(ctx, status, err) {
+		result.reason = "SSE resume response could not be read completely"
 	}
-	if matched && !privateMatch {
-		reasons = append(reasons, "matching data also appeared without Last-Event-ID")
-	}
-	return matched, receivedComplete && controlComplete && privateMatch, strings.Join(reasons, "; ")
+	return result
 }
 
 func (e *SSEResumeReplayExecutor) replayFinding(endpoint string, directions []string, confirmed bool) attack.Finding {
@@ -252,7 +345,7 @@ func (e *SSEResumeReplayExecutor) replayFinding(endpoint string, directions []st
 		}
 	}
 	evidence += "matching event id: [redacted]\nmatching event data: yes (payload omitted)\n" +
-		"sampling limitation: cannot distinguish broadcasts sent only while the receiver was disconnected"
+		"sequential sample: receiver was disconnected during source capture"
 	finding := attack.Finding{
 		RuleID:     e.rule.ID,
 		RuleName:   e.rule.Name,
@@ -260,18 +353,19 @@ func (e *SSEResumeReplayExecutor) replayFinding(endpoint string, directions []st
 		Confidence: attack.RiskIndicator,
 		Title:      "MCP SSE resume returned a matching session-labeled event",
 		Description: "A resume request returned the same event ID and data seen on the source stream. " +
-			"A receiving control was incomplete or also carried the matching data. " +
+			"Concurrent capture did not establish private delivery. " +
 			"Manual verification is required. Observed direction(s): " + strings.Join(directions, ", ") + ".",
 		Evidence:    evidence,
 		Remediation: e.rule.Remediation,
 		TargetURL:   endpoint,
 	}
 	if confirmed {
+		finding.Evidence += "\nconcurrent receiving stream: complete; matching data absent"
 		finding.Severity = "high"
 		finding.Confidence = attack.ConfirmedExploit
 		finding.Title = "MCP SSE resumption replayed another session's event"
 		finding.Description = "A resume request returned the same event ID and data seen on the source stream. " +
-			"The receiver's initial and fresh streams completed without that data. " +
+			"The new source capture and resume completed. The receiver's concurrent stream stayed readable without that data. " +
 			"Observed direction(s): " + strings.Join(directions, ", ") + "."
 	}
 	return finding
@@ -341,6 +435,11 @@ func (e *SSEResumeReplayExecutor) sseCollect(ctx context.Context, client *http.C
 	session mcpSession, lastEventID string) ([]sseEvent, int, error) {
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	return e.sseRead(ctx, cctx, client, url, principal, session, lastEventID, nil)
+}
+
+func (e *SSEResumeReplayExecutor) sseRead(ctx, cctx context.Context, client *http.Client, url string,
+	principal taskPrincipal, session mcpSession, lastEventID string, ready *atomic.Int32) ([]sseEvent, int, error) {
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, 0, err
@@ -368,10 +467,14 @@ func (e *SSEResumeReplayExecutor) sseCollect(ctx context.Context, client *http.C
 	if !sse.IsEventStreamContentType(resp.Header.Get("Content-Type")) {
 		return nil, resp.StatusCode, fmt.Errorf("unexpected SSE content type")
 	}
+	if ready != nil {
+		ready.Add(1)
+	}
 	limited := &io.LimitedReader{R: resp.Body, N: maxSSECollectBytes + 1}
 	rd := sse.NewReader(limited)
 	var events []sseEvent
 	for {
+		established := ready != nil && ready.Load() == 2
 		ev, err := rd.Next()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -394,7 +497,7 @@ func (e *SSEResumeReplayExecutor) sseCollect(ctx context.Context, client *http.C
 		if len(events) == maxSSECollectEvents {
 			return events, resp.StatusCode, fmt.Errorf("SSE stream exceeded %d-event collection limit", maxSSECollectEvents)
 		}
-		events = append(events, sseEvent{id: ev.ID, data: ev.Data})
+		events = append(events, sseEvent{id: ev.ID, data: ev.Data, ready: established})
 	}
 	return events, resp.StatusCode, nil
 }
@@ -410,7 +513,7 @@ func rawSSEClient(opts attack.Options) *http.Client {
 	}
 }
 
-// resumeCheckpoint keeps later id-bearing events that name session A.
+// resumeCheckpoint keeps later ID-bearing events that name the source session.
 func resumeCheckpoint(events []sseEvent, sessionID string) (checkpointID string, markers map[string]string) {
 	markers = map[string]string{}
 	idx := -1

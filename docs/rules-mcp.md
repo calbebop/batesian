@@ -207,7 +207,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-header-body-split-001` | [Modern Header/Body Mismatch](#mcp-header-body-split-001) | Medium | indicator | CWE-436 |
 | `mcp-json-key-alias-001` | [JSON-RPC Method Key Alias](#mcp-json-key-alias-001) | Low | indicator | CWE-436 |
 | `mcp-param-header-mismatch-001` | [Annotated Parameter Header/Body Mismatch](#mcp-param-header-mismatch-001) | Medium | indicator | CWE-436 |
-| `mcp-sse-resume-replay-001` | [SSE Resumption Cross-Session Replay](#mcp-sse-resume-replay-001) | High | confirmed | CWE-488 |
+| `mcp-sse-resume-replay-001` | [SSE Resumption Cross-Session Replay](#mcp-sse-resume-replay-001) | High / Medium | confirmed / indicator | CWE-488 |
 | `mcp-oauth-metadata-ssrf-001` | [OAuth DCR Metadata Fetch](#mcp-oauth-metadata-ssrf-001) | Info / High | indicator / confirmed | CWE-918 |
 | `mcp-secret-canary-001` | [Credential Canary Reflected in Responses](#mcp-secret-canary-001) | Medium | confirmed | CWE-522 |
 | `mcp-confused-deputy-001` | [OAuth Confused Deputy via redirect_uri](#mcp-confused-deputy-001) | High / Medium | confirmed / indicator | CWE-441 |
@@ -1005,42 +1005,55 @@ unfinished listing is not graded as clean.
 
 ### mcp-sse-resume-replay-001
 
-**SSE Resumption Cross-Session Replay (Last-Event-ID)** | Severity: High | CWE-488
+**SSE Resumption Cross-Session Replay (Last-Event-ID)** | Severity: High / Medium | confirmed / indicator | CWE-488
 
-The legacy Streamable HTTP transport allows SSE resumption with `Last-Event-ID`
-and forbids replay from another stream. The rule opens two distinct server-minted
-sessions and reads their SSE streams in sequence. It captures A's events before
-creating B. For each source checkpoint and later session-labeled event, it first
-reads a fresh receiving stream without `Last-Event-ID`. It then attempts to
-resume as that receiver from the source checkpoint, even if the control failed.
+The legacy Streamable HTTP transport allows SSE resumption with Last-Event-ID
+and forbids replay from another stream. The rule reads session A before creating
+session B, then reads B. Each source needs an opaque checkpoint and a later event
+whose session field names that source. Both cross-session resumes run next,
+before any further ordinary GET can evict the checkpoints from a shared buffer.
 
-A **high confirmed** finding requires the later event's ID and data to match,
-with both the receiver's initial and fresh streams completing without the
-matching data. A 2xx SSE control completes when it closes after sending events
-or stays readable for the full three-second collection window. A quiet stream
-also completes after the full window. An empty stream that closes early does
-not. Parent cancellation, a timeout before headers, a broken read, or a byte or
-event limit leaves the control unfinished.
+A matching event ID and data in this phase is only a **medium risk indicator**
+with ErrInconclusive. The receiver was disconnected during the source capture.
+A public event sent at that time can look like private replay.
 
-A match with an incomplete or refused control, or with data also on the
-receiver's own streams, is a **medium risk indicator**
-with `ErrInconclusive`. A broadcast sent only while the receiver was disconnected
-cannot be distinguished from private replay by these sequential samples.
+Only a first-phase match starts confirmation. Both ordinary streams open
+concurrently and share a three-second deadline. Reads begun before both valid
+SSE responses arrive cannot supply confirmation events. Both readers drain
+independently. The rule then resumes each matched direction from its new source
+checkpoint. A **high confirmed** finding requires an exact replay match, a
+completed source and resume, and a receiving stream that stayed readable through
+the shared deadline without that data. A receiver that closes early cannot
+establish this absence, even if it sent other events.
 
-A replay match followed by the end of our collection window is complete.
-A match survives a later read error, while the unfinished read remains
-inconclusive. A resume without a match remains inconclusive when the window ends.
-Resume responses of 404 or 409 are also inconclusive: the receiving session may
-have expired or its stream may still be busy. A negative result
-requires completed receiving controls and a completed or explicitly refused
-resume. An unfinished check without a match returns `ErrInconclusive` without a
-finding. Each direction retains its own confidence if the other is incomplete.
+Matching data on the receiver's concurrent stream identifies a broadcast.
+That direction produces no finding. If nothing else settles the check, the
+result is ErrInconclusive. Private matches can still confirm another direction.
+Refused concurrent streams, no new markers, late headers, short timeouts, and
+failed second-phase resumes keep the first-phase indicator. They never erase
+the original observation.
 
-Configured principal tokens and identity headers are sent on initialization and
-stream requests. Findings omit raw event data, session and event IDs, and URL
-credentials. The rule attempts a bounded DELETE for server-issued sessions,
-including incomplete handshakes. The 2026-07-28 revision removed this
-resumability mechanism.
+Complete source events survive a trailing deadline error, including the HTTP
+client's timeout. Controls remain stricter. Parent cancellation, early client
+timeouts, broken reads, and byte or event limits leave a control unfinished.
+A full resume window counts as complete with or without a match. A completed
+negative resume does not require a separate control. A 404 is a refusal when
+the receiver's ordinary stream just worked; otherwise it is inconclusive.
+A 409 stays inconclusive. An unfinished check without a match returns
+ErrInconclusive without a finding.
+
+The rule sends at most 14 requests to an endpoint, including setup and cleanup, or
+ten when the first phase has no match. Each stream is read for up to three seconds,
+4 MiB or 256 events. With the default timeout, one endpoint takes about a minute
+at most.
+
+Configured principal credentials and headers cover setup, streams, and cleanup.
+Reports omit raw payloads, session and event IDs, and URL credentials. Cleanup
+attempts a bounded DELETE for each distinct session whose ID was returned,
+even after cancellation. If a server returns a session ID but the rest of its
+initialize response can't be read, that session is not closed.
+
+The 2026-07-28 revision removed this resumability mechanism.
 
 ---
 

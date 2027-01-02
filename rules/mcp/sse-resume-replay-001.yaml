@@ -12,39 +12,40 @@ info:
     session's data into another (cross-session redelivery, CWE-488), and is also a
     replay vector (CWE-294).
 
-    The check needs two distinct, server-minted sessions and session-specific
-    evidence:
+    The check needs two distinct server-minted sessions:
+      1. Read A before creating B, then read B. Each source needs an opaque
+         checkpoint and a later event whose session field names that source.
+      2. Resume both directions before any further ordinary GET. An exact event
+         ID and data match is a medium risk indicator with ErrInconclusive.
+         The receiver was disconnected, so a public broadcast is still possible.
+      3. Only after a match, open both ordinary streams concurrently. Count
+         source reads only after both valid SSE responses arrive. Resume matched
+         directions from their new source checkpoints.
+      4. Confirm at high only when the new source and resume complete and the
+         receiver stays readable through the shared window without the matched
+         data. If its own stream got that data, discard that broadcast direction.
+         Return ErrInconclusive if nothing else settles the check.
 
-      1. Initialize two sessions with distinct server-issued IDs. Read their
-         streams in sequence, capturing A's events before creating B.
-      2. For each stream, capture an id-bearing checkpoint and a later event whose
-         session field equals the source's server-issued session ID.
-      3. Read a fresh receiving stream without Last-Event-ID. Then resume from
-         the source checkpoint as that receiver, even if the control failed.
-      4. Confirm at high severity when the later event's ID and data match and
-         the receiver's initial and fresh streams completed without that data.
-         An incomplete/refused control or shared matching data yields a medium
-         risk indicator with ErrInconclusive.
+    A failed second phase never erases the first match. Refused concurrent
+    streams, no new markers, early closes, late headers, and read failures keep
+    the medium indicator. Complete source events survive deadline errors,
+    including the client's timeout. Controls require the full shared window;
+    cancellation, early client timeouts, broken reads, and limits are incomplete.
 
-    A 2xx SSE control completes when it closes after sending events or stays
-    readable for the full three-second window, even with no events. An empty
-    stream that closes early does not complete. Parent cancellation, a timeout
-    before headers, a broken read, or a byte or event limit leaves it unfinished.
-    A matched resume is complete when our window ends. A resume without a match
-    remains inconclusive when the window ends.
+    A full resume window with no match is a completed negative. Control problems
+    alone do not change that result. A 404 is a refusal if the receiver's ordinary
+    stream just worked. Otherwise it is inconclusive. A 409 stays inconclusive.
+    An unfinished check with no match returns ErrInconclusive without a finding.
 
-    A broadcast sent only while the receiver was disconnected cannot be
-    distinguished from private replay. Matches survive later read errors;
-    unfinished reads and resume responses of 404 or 409 remain inconclusive.
+    The rule sends at most 14 requests to an endpoint, including setup and
+    cleanup. Each stream is read for up to three seconds, 4 MiB or 256 events.
+    With the default timeout, one endpoint takes about a minute at most.
 
-    A negative result requires completed receiving controls and a completed or
-    explicitly refused resume. Unfinished checks without a match return
-    ErrInconclusive without a finding. Each direction retains its own confidence.
-
-    The rule sends configured principal credentials and headers on initialization
-    and stream requests, then attempts a bounded DELETE for server-issued sessions,
-    including sessions from incomplete handshakes. Reports omit raw event data,
-    session and event IDs, and URL credentials.
+    Configured credentials and headers cover setup, streams, and cleanup.
+    Reports omit raw event data, IDs, and URL credentials. The rule attempts a
+    bounded DELETE for each distinct session whose ID was returned, even after
+    cancellation. If a server returns a session ID but the rest of its initialize
+    response can't be read, that session is not closed.
 
     Currency: GET-stream resumption via Last-Event-ID is normative in revisions
     2025-03-26 through 2025-11-25; the 2026-07-28 revision removes the GET stream
