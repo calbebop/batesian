@@ -489,6 +489,7 @@ func scopeListedTools(raw []byte) ([]scopeTool, *string, bool) {
 type scopeCallOutcome struct {
 	text           string
 	structured     bool
+	structuredOnly bool
 	protocolError  bool
 	toolError      bool
 	answered       bool
@@ -567,10 +568,11 @@ func (e *ScopeConfusionExecutor) callAs(ctx context.Context, client *attack.HTTP
 			}
 		}
 	}
-	if structured && strings.TrimSpace(text) == "" {
+	structuredOnly := structured && strings.TrimSpace(text) == ""
+	if structuredOnly {
 		text = string(raw)
 	}
-	return scopeCallOutcome{text: text, structured: structured, toolError: body.Result.IsError, answered: true}
+	return scopeCallOutcome{text: text, structured: structured, structuredOnly: structuredOnly, toolError: body.Result.IsError, answered: true}
 }
 
 // scopeProbeArgs fills required fields with canary values.
@@ -615,6 +617,10 @@ var scopeExplicitScopeRefusal = regexp.MustCompile(`(?i)(insufficient[_ ]?scope|
 
 // scopeShowsAuthRefusal detects transport, protocol, and explicit scope refusals.
 func scopeShowsAuthRefusal(call scopeCallOutcome) bool {
+	// Text copied from structured content cannot establish a refusal on its own.
+	if call.structuredOnly {
+		return false
+	}
 	text := call.text
 	if strings.HasPrefix(text, "http 401") || strings.HasPrefix(text, "http 403") {
 		return true

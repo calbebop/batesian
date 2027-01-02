@@ -64,6 +64,7 @@ type scopeServer struct {
 	missingLimitedListTools  bool
 	limitedToolError         string
 	limitedResultText        string
+	limitedStructured        string
 	toolResultError          bool
 	successfulCall           bool
 	successfulText           string
@@ -526,12 +527,17 @@ func (s *scopeServer) handler() http.HandlerFunc {
 					if token == "tok-lim-b" && s.limitedResultText != "" {
 						msg = s.limitedResultText
 					}
+					result := map[string]interface{}{
+						"content": []map[string]interface{}{{"type": "text", "text": msg}},
+						"isError": true,
+					}
+					if token == "tok-lim-b" && s.limitedStructured != "" {
+						delete(result, "content")
+						result["structuredContent"] = json.RawMessage(strings.ReplaceAll(s.limitedStructured, "{probe}", itemID))
+					}
 					reply(map[string]interface{}{
 						"jsonrpc": "2.0", "id": req.ID,
-						"result": map[string]interface{}{
-							"content": []map[string]interface{}{{"type": "text", "text": msg}},
-							"isError": true,
-						},
+						"result": result,
 					}, http.StatusOK)
 					return
 				}
@@ -1069,10 +1075,13 @@ func TestScope_HiddenToolResponses(t *testing.T) {
 		name         string
 		toolError    string
 		resultText   string
+		structured   string
 		wantFindings int
 	}{
 		{name: "hidden but callable", wantFindings: 1},
 		{name: "generic tool result", resultText: "Not found"},
+		{name: "structured creation with scope error", structured: `{"created":{"title":"{probe}"},"assignment_error":"insufficient_scope"}`},
+		{name: "structured scope error", structured: `{"error":"insufficient_scope"}`},
 		{name: "unknown tool", toolError: "Unknown tool: delete_item"},
 		{name: "tool not found", toolError: "Tool delete_item not found"},
 		{name: "no such tool", toolError: "No such tool: delete_item"},
@@ -1082,7 +1091,7 @@ func TestScope_HiddenToolResponses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &scopeServer{auth: true, hideLimitedTool: true, limitedToolError: tc.toolError,
-				limitedResultText: tc.resultText, toolResultError: true}
+				limitedResultText: tc.resultText, limitedStructured: tc.structured, toolResultError: true}
 			ts := httptest.NewServer(s.handler())
 			defer ts.Close()
 
