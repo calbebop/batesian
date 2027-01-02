@@ -1139,11 +1139,18 @@ fire and the dispatcher runs each element. Detection sends the **identical**
 request twice, differing only in batch wrapping: a single object (control) and a
 one-element array (test). A **confirmed** finding is raised only when the control
 is rejected (HTTP 401/403 or a JSON-RPC auth error) but the batch is processed and
-returns a result. Two gate shapes are probed: an auth gate on `initialize`, and a
-per-method gate on `tools/resources/prompts` list when `initialize` is open. A
-server that rejects the batch the same way, or rejects the array outright,
-produces no finding. The rule only sends `initialize` and `*list` requests; it
-never invokes a tool or mutates state.
+returns a result. HTTP 401/403 is sufficient regardless of the response body.
+For a JSON-RPC auth error, the control accepts a matching numeric ID, a null ID,
+or a missing ID. Numeric IDs are compared by exact value; string IDs remain distinct.
+The result must be absent or null. An unjudged control skips the batch and returns
+`ErrInconclusive` without a finding. A later confirmed finding is returned alongside
+the earlier inconclusive reason.
+
+Two gate shapes are probed: an auth gate on `initialize`, and a per-method gate
+on `tools/resources/prompts` list when `initialize` is open. A server that rejects
+the batch the same way, including an auth error with no ID, or rejects the array
+outright, produces no finding. The rule only sends `initialize` and `*list`
+requests; it never invokes a tool or mutates state.
 
 Currency: JSON-RPC batching is normative in revisions 2024-11-05 and 2025-03-26
 and was removed in 2025-06-18, so a compliant current server rejects batches. The
