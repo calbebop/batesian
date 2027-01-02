@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -246,4 +247,20 @@ func requireToolListing(verdict accessVerdict, resp *attack.Response) accessVerd
 		return accessUndetermined
 	}
 	return accessGranted
+}
+
+// incompleteSessionFinding preserves an observation without claiming that an
+// unfinished comparison proved session-based access.
+func incompleteSessionFinding(rule attack.RuleContext, endpoint, observation, reason string) attack.Finding {
+	return attack.Finding{
+		RuleID:      rule.ID,
+		RuleName:    rule.Name,
+		Severity:    "medium",
+		Confidence:  attack.RiskIndicator,
+		Title:       "MCP session comparison incomplete",
+		Description: observation + ". " + reason + ". Manually verify session handling before treating this as an exploit.",
+		Evidence:    fmt.Sprintf("endpoint: %s\n%s\n%s", endpoint, observation, reason),
+		Remediation: rule.Remediation,
+		TargetURL:   endpoint,
+	}
 }

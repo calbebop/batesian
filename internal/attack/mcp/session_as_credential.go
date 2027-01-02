@@ -49,8 +49,9 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 	// refused it sends the operator to the wrong place.
 	var observed initObservation
 	// The first failed check at an endpoint whose credentialed handshake worked. A
-	// later candidate that comes back clean must not hide it.
+	// later candidate's result must not hide it.
 	var incomplete string
+	var partial []attack.Finding
 	unfinished := func(format, ep string) {
 		if incomplete == "" {
 			incomplete = fmt.Sprintf(format, ep)
@@ -148,7 +149,7 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			// opened.
 		} else if classifyAuthAccess(anonResp, nil, 1) != accessRefused {
 			unfinished(
-				"the anonymous initialize control at %s returned neither a completed handshake nor an authorization refusal, so whether this server enforces authorization could not be established", ep)
+				"the anonymous initialize control at %s returned neither a matching result nor an authorization refusal, so whether this server enforces authorization could not be established", ep)
 			return nil, false
 		}
 
@@ -157,7 +158,7 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		// the session id.
 		noSession := session
 		noSession.SessionID = ""
-		switch e.toolsList(ctx, client, ep, noSession, nil, listAnyError) {
+		switch e.toolsList(ctx, client, ep, noSession, nil, listSessionOrAuth) {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
@@ -174,14 +175,14 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 		bogus := "batesian-never-issued-" + vars.RandID
 		bogusSession := session
 		bogusSession.SessionID = bogus
-		switch e.toolsList(ctx, client, ep, bogusSession, nil, listAnyError) {
+		var controlIncomplete string
+		switch e.toolsList(ctx, client, ep, bogusSession, nil, listSessionOrAuth) {
 		case accessGranted:
 			return nil, true
 		case accessUndetermined:
-			unfinished(
-				"the never-issued session-id control at %s returned neither a tool listing nor a refusal, "+
-					"so whether the server accepts any session id could not be established", ep)
-			return nil, false
+			controlIncomplete = "the never-issued session-id control at %s returned neither a tool listing nor a refusal, " +
+				"so whether the server accepts any session id could not be established"
+			unfinished(controlIncomplete, ep)
 		}
 
 		// Step 6: the real session id, no credential.
@@ -196,10 +197,18 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			return nil, false
 		}
 
+		if controlIncomplete != "" {
+			partial = append(partial, incompleteSessionFinding(e.rule, ep,
+				"tools/list with the issued session and no credential returned a tool listing",
+				fmt.Sprintf(controlIncomplete, ep)))
+			return nil, false
+		}
+
 		return []attack.Finding{e.finding(ep, anonSession.SessionID)}, true
 	})
-	if len(findings) == 0 && incomplete != "" {
-		return nil, fmt.Errorf("%w: %s", attack.ErrInconclusive, incomplete)
+	findings = append(partial, findings...)
+	if incomplete != "" {
+		return findings, fmt.Errorf("%w: %s", attack.ErrInconclusive, incomplete)
 	}
 	if errors.Is(err, attack.ErrInconclusive) && observed.rank > rankNothing {
 		return nil, inconclusive(handshakeRefusal{observed.reason})
@@ -222,6 +231,8 @@ func credentialFor(opts attack.Options) string {
 // which is empty when the server assigns none.
 // The response is returned alongside the verdict so a walk that established no
 // session can say why. It is nil when nothing answered.
+// Implementation metadata is not an access oracle. The subsequent notification
+// and tools/list calls establish whether the issued session actually works.
 func (e *SessionAsCredentialExecutor) initialize(ctx context.Context, client *attack.HTTPClient,
 	endpoint string, headers map[string]string) (session mcpSession, ok bool, resp *attack.Response) {
 	resp, err := client.POST(ctx, endpoint, headers, map[string]interface{}{
@@ -237,7 +248,7 @@ func (e *SessionAsCredentialExecutor) initialize(ctx context.Context, client *at
 	if err != nil {
 		return mcpSession{}, false, resp
 	}
-	if !resp.IsSuccess() || !initializeSucceeded(resp.Body) {
+	if classifyAccess(resp, nil, 1) != accessGranted {
 		return mcpSession{}, false, resp
 	}
 	return mcpSession{
@@ -260,12 +271,12 @@ func (e *SessionAsCredentialExecutor) initialized(ctx context.Context, client *a
 type listVerdictMode int
 
 const (
-	listAnyError listVerdictMode = iota
+	listSessionOrAuth listVerdictMode = iota
 	listAuthOnly
 )
 
-// toolsList checks for a tool listing, an explicit auth refusal, or any error for
-// the no-session and never-issued-session controls.
+// toolsList checks for a tool listing or an explicit auth refusal. The no-session
+// and never-issued-session controls also accept explicit session refusals.
 func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *attack.HTTPClient,
 	endpoint string, session mcpSession, headers map[string]string, mode listVerdictMode) accessVerdict {
 	h := session.header()
@@ -284,9 +295,19 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 	if mode == listAuthOnly {
 		return requireToolListing(classifyAuthAccess(resp, err, 2), resp)
 	}
-	// The no-session and never-issued-session controls only need to show that
-	// the request was rejected. A transport failure cannot establish that.
+	if resp != nil {
+		code, _ := jsonRPCErrorCode(resp.Body)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError || code == -32603 {
+			return accessUndetermined
+		}
+	}
+	// A generic error cannot establish an auth or session boundary.
 	verdict := requireToolListing(classifyAccess(resp, err, 2), resp)
+	if verdict == accessRefused && classifyAuthAccess(resp, err, 2) != accessRefused &&
+		resp.StatusCode != http.StatusNotFound &&
+		!sessionRefusalError(resp.Body) {
+		return accessUndetermined
+	}
 	// A bodyless 404 rejects a missing or never-issued session at this endpoint.
 	if verdict == accessUndetermined && resp != nil && resp.StatusCode == http.StatusNotFound {
 		return accessRefused

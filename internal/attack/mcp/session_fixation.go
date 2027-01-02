@@ -63,7 +63,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	client := attack.NewHTTPClient(opts, vars)
 
 	fixed := "batesian-fixed-" + vars.RandID
-	unseeded := "batesian-unseeded-" + vars.RandID
+	unseeded := "batesian-fixed-" + attack.NewVars(target, opts.OOBListenerURL).RandID
 
 	// Reachability is established with an ordinary handshake, separately from
 	// the attack. A server that refuses the seeded id at initialize is the
@@ -120,13 +120,12 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	}
 
 	// Step 2: present the attacker-chosen id on a follow-up call.
-	switch e.sessionAccepted(ctx, client, seeded, nil) {
+	switch e.sessionAccepted(ctx, client, seeded, nil, false) {
 	case accessRefused:
 		return nil, nil // server did not adopt the pre-seeded id - secure
 	case accessUndetermined:
-		return nil, fmt.Errorf("%w: the follow-up call presenting the client-chosen session id at %s "+
-			"returned neither a tool listing nor a refusal, so whether the server adopted it was never "+
-			"observed", attack.ErrInconclusive, ep)
+		reason := "the follow-up call presenting the client-chosen session id returned neither a tool listing nor a session refusal"
+		return nil, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
 	}
 
 	// Step 3 (control): a never-initialized random id. A spec-compliant server
@@ -134,14 +133,14 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	// all - not fixation - so suppress.
 	unissued := seeded
 	unissued.SessionID = unseeded
-	switch e.sessionAccepted(ctx, client, unissued, nil) {
+	switch e.sessionAccepted(ctx, client, unissued, nil, false) {
 	case accessGranted:
 		return nil, nil
 	case accessUndetermined:
-		return nil, fmt.Errorf("%w: the never-initialized control id at %s returned neither a tool listing "+
-			"nor a refusal, so whether this server enforces sessions at all could not be established, "+
-			"and without that a client-chosen id being accepted proves nothing",
-			attack.ErrInconclusive, ep)
+		reason := "the never-initialized control returned neither a tool listing nor a session refusal"
+		finding := incompleteSessionFinding(e.rule, ep,
+			"tools/list with the client-chosen session id returned a tool listing", reason)
+		return []attack.Finding{finding}, fmt.Errorf("%w: %s at %s", attack.ErrInconclusive, reason, ep)
 	}
 
 	// Confirmed: sessions ARE enforced (unseeded id rejected) yet the server
@@ -163,7 +162,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 		o := opts
 		o.Token = p.Token
 		pClient := attack.NewHTTPClient(o, vars)
-		switch e.sessionAccepted(ctx, pClient, seeded, p.Headers) {
+		switch e.sessionAccepted(ctx, pClient, seeded, p.Headers, true) {
 		case accessGranted:
 			crossPrincipal = p.Name
 			chain = append(chain, attack.ChainStep{
@@ -233,7 +232,7 @@ func sessionRefusalError(body []byte) bool {
 // accepted as a valid session. An unrecognized session yields HTTP 404. A 2xx
 // response needs a matching tool listing; an empty result or an unrelated error
 // proves nothing.
-func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *attack.HTTPClient, session mcpSession, extraHeaders map[string]string) accessVerdict {
+func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *attack.HTTPClient, session mcpSession, extraHeaders map[string]string, allowAuthRefusal bool) accessVerdict {
 	headers := session.header()
 	for k, v := range extraHeaders {
 		headers[k] = v
@@ -251,14 +250,10 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 	matched := parsed && matchesRPCID(response, 2)
 	sessionRefusal := sessionRefusalError(resp.Body)
 	if !resp.IsSuccess() {
-		// 404 is the shape the transport prescribes for an unknown session; an auth
-		// status, or any status carrying a session-flavoured error, is also a real
-		// refusal. Anything else - a 429, a 502, an empty 400 - refused nothing, and
-		// grading it as a refusal is what let this rule fabricate: BOTH of its
-		// suppression controls read a non-answer as "the server enforces sessions",
-		// which is the direction that enables the finding.
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || sessionRefusal {
+		// An auth status rejects a cross-principal borrow, but does not say
+		// whether the supplied session exists. Only the borrow allows it here.
+		if resp.StatusCode == http.StatusNotFound || sessionRefusal ||
+			allowAuthRefusal && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return accessRefused
 		}
 		return accessUndetermined

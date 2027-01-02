@@ -910,8 +910,19 @@ on servers that track no sessions at all:
    must be **rejected** (404). If it is also accepted, the server enforces no
    sessions at all (not fixation) and the finding is suppressed.
 
-A call counts as accepted only when its result carries a `tools` array. An empty
-or null result leaves the check incomplete.
+Both ids use the same prefix, length, and character format, with independent
+random suffixes. Header format checks must not decide the comparison.
+
+A call counts as accepted only when its matching result carries a `tools` array.
+An empty array is valid. A null result or `{}` leaves the check incomplete.
+HTTP 401 or 403 alone does not establish whether a session was adopted. HTTP 404
+or an explicit session error rejects the session. HTTP auth refusals reject a
+cross-principal borrow.
+
+If the follow-up worked but the never-initialized control did not finish, the
+rule returns a medium risk indicator and inconclusive. An echo alone or an
+unjudged follow-up returns inconclusive without a finding. Unconfirmed sessions
+are not published for later rules.
 
 A **confirmed** finding is raised only when the pre-seeded id is accepted while
 the un-initialized id is rejected - proving sessions are enforced yet a
@@ -1193,16 +1204,28 @@ sessions when the comparison ends.
    authorization, so the issued id is not what decided it.
 6. `tools/list` presenting the **real** session id and no credential.
 
-The handshakes must complete in full, and a `tools/list` call counts as answered
-only when its result carries a `tools` array. An empty or null result leaves the
-check incomplete.
+Initialize replies must match the request. The rule sends the initialized
+notification and checks actual session use with `tools/list`. Missing or empty
+implementation metadata does not prevent that access check.
+
+A `tools/list` call counts as answered only when its matching result carries a
+`tools` array. A null result or `{}` leaves the check incomplete. An empty array
+is valid, but does not prove access to protected tools. The rule does not compare
+tool names; filtered lists still need manual review.
+
+HTTP 429, HTTP 5xx, and unrelated JSON-RPC errors do not count as control refusals.
+If the credential-stripped listing works after the auth and no-session controls
+refuse access, but the never-issued-id control is unfinished, the rule returns a
+medium risk indicator and inconclusive. Other unfinished checks return
+inconclusive without a finding. Indicators require manual verification.
 
 If the real session expires during the comparison, the result is inconclusive
 rather than clean. The same applies when a check fails at one candidate endpoint
-and a later one comes back clean.
+and a later one comes back clean or produces a finding. Observed findings are
+retained alongside the inconclusive result.
 
-A **confirmed** finding is raised only when step 6 is answered. Steps 5 and 6 are
-the same request differing in one detail, so the session id is provably the
+A **confirmed** finding requires step 6 to be answered and all controls to refuse
+access. Steps 5 and 6 differ only in the session id, so it is provably the
 deciding factor rather than an inference. When step 3 produced an anonymous
 session, steps 3 and 6 form a second and stronger such pair: both ids were minted
 by this server, and the only difference is whether a credential was presented when

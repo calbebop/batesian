@@ -51,6 +51,10 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 	const validToken = "operator-token"
 	// An optional response variant changes only the named handshake or call.
 	mode, response, _ := strings.Cut(mode, ":")
+	version := "2025-06-18"
+	if response == "authed-init-empty" || response == "anon-init-empty" {
+		version = "2025-11-25" // no negotiated version: use the offered revision
+	}
 	strict := strings.HasSuffix(mode, "-strict")
 	mode = strings.TrimSuffix(mode, "-strict")
 	rejectAnonNotification := strings.HasSuffix(mode, "-anon-notification-error")
@@ -124,14 +128,23 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 				result(map[string]interface{}{})
 				return
 			}
-			result(map[string]interface{}{
-				"protocolVersion": "2025-06-18",
+			initResult := map[string]interface{}{
+				"protocolVersion": version,
 				"serverInfo":      map[string]interface{}{"name": "sc", "version": "1"},
 				"capabilities":    map[string]interface{}{"tools": map[string]interface{}{}},
-			})
+			}
+			switch response {
+			case "init-empty-version":
+				initResult["serverInfo"].(map[string]interface{})["version"] = ""
+			case "init-empty-name":
+				initResult["serverInfo"].(map[string]interface{})["name"] = ""
+			case "init-no-server-info":
+				delete(initResult, "serverInfo")
+			}
+			result(initResult)
 		case "notifications/initialized":
-			if got := r.Header.Get("Mcp-Protocol-Version"); got != "2025-06-18" {
-				t.Errorf("initialized version = %q, want 2025-06-18", got)
+			if got := r.Header.Get("Mcp-Protocol-Version"); got != version {
+				t.Errorf("initialized version = %q, want %s", got, version)
 			}
 			if rejectNotification || rejectAnonNotification && !authed {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -151,7 +164,7 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 			}
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
-			if r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" {
+			if r.Header.Get("Mcp-Protocol-Version") != version {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -165,6 +178,34 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 			}
 			if response == "authed-list-503" && authed {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			control, shape, _ := strings.Cut(response, "-")
+			if control == "nosession" && sid == "" || control == "neverissued" && strings.HasPrefix(sid, "batesian-never-issued-") ||
+				control == "anonymous" && issued[sid] && !bornAuthed[sid] {
+				switch shape {
+				case "null":
+					result(nil)
+				case "empty-result":
+					result(map[string]interface{}{})
+				case "429", "503", "internal-error", "temporary-error", "auth-error":
+					code := -32000
+					message := "temporary-control-failure-private"
+					switch shape {
+					case "429":
+						w.WriteHeader(http.StatusTooManyRequests)
+					case "503":
+						w.WriteHeader(http.StatusServiceUnavailable)
+					case "internal-error":
+						code = -32603
+					case "auth-error":
+						message = "Unauthorized"
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id,
+						"error": map[string]interface{}{"code": code, "message": message}})
+				default:
+					t.Errorf("unknown response shape %q", shape)
+				}
 				return
 			}
 			ok := false
@@ -246,8 +287,15 @@ func TestSessionAsCredential_ResultShape(t *testing.T) {
 		{"session-authenticates:stripped-null", "credential-stripped call"},
 		{"session-authenticates:stripped-empty-result", "credential-stripped call"},
 		{"session-authenticates:stripped-empty-tools", ""},
-		{"session-authenticates:authed-init-empty", "did not complete an MCP handshake"},
-		{"open-init-session-auth:anon-init-empty", "anonymous initialize control"},
+		{"session-authenticates:nosession-auth-error", ""},
+		{"session-authenticates:neverissued-auth-error", ""},
+		{"open-init-session-auth:anonymous-null", "anonymous-session control"},
+		{"open-init-session-auth:anonymous-empty-result", "anonymous-session control"},
+		{"session-authenticates:nosession-null", "no-session no-credential control"},
+		{"session-authenticates:nosession-empty-result", "no-session no-credential control"},
+		{"session-authenticates:neverissued-null", "never-issued session-id control"},
+		{"session-authenticates:neverissued-empty-result", "never-issued session-id control"},
+		{"token-required:neverissued-null", "never-issued session-id control"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			srv := sessionCredServer(t, tc.mode)
@@ -256,12 +304,90 @@ func TestSessionAsCredential_ResultShape(t *testing.T) {
 			findings, err := runSessionCred(t, srv)
 			if tc.reason == "" {
 				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
-					t.Fatalf("empty tools array must confirm: findings=%+v err=%v", findings, err)
+					t.Fatalf("completed comparison must confirm: findings=%+v err=%v", findings, err)
 				}
+			} else if strings.HasPrefix(tc.mode, "session-authenticates:neverissued-") {
+				assertSessionRisk(t, findings, err, tc.reason)
 			} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("incomplete result must be inconclusive: findings=%+v err=%v", findings, err)
 			}
 		})
+	}
+}
+
+func assertSessionRisk(t *testing.T, findings []attack.Finding, err error, reason string) {
+	t.Helper()
+	if len(findings) == 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("want risk and incomplete %s: findings=%+v err=%v", reason, findings, err)
+	}
+	for _, finding := range findings {
+		if finding.Severity != "medium" || finding.Confidence != attack.RiskIndicator ||
+			!strings.Contains(finding.Description, "Manually verify") || !strings.Contains(finding.Evidence, reason) {
+			t.Fatalf("want medium risk with observation and manual verification: %+v", finding)
+		}
+	}
+	reported, marshalErr := json.Marshal(findings)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	for _, secret := range []string{"operator-token", "victim-token", "sess-", "batesian-fixed-", "batesian-never-issued-", "temporary-control-failure-private"} {
+		if strings.Contains(string(reported)+err.Error(), secret) {
+			t.Errorf("report exposed %q", secret)
+		}
+	}
+}
+
+func TestSessionAsCredential_HandshakeMetadataDoesNotHideAccess(t *testing.T) {
+	for _, mode := range []string{
+		"session-authenticates:authed-init-empty",
+		"open-init-session-auth:anon-init-empty",
+		"session-authenticates:init-empty-version",
+		"session-authenticates:init-empty-name",
+		"session-authenticates:init-no-server-info",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			vulnerable := sessionCredServer(t, mode)
+			defer vulnerable.Close()
+			clean := sessionCredServer(t, "token-required")
+			defer clean.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/mcp" {
+					vulnerable.Config.Handler.ServeHTTP(w, r)
+				} else {
+					clean.Config.Handler.ServeHTTP(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			findings, err := runSessionCred(t, srv)
+			if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit ||
+				findings[0].Severity != "high" || findings[0].TargetURL != srv.URL+"/mcp" {
+				t.Fatalf("session access must not depend on implementation metadata: findings=%+v err=%v", findings, err)
+			}
+		})
+	}
+}
+
+func TestSessionAsCredential_TransientControlsAreInconclusive(t *testing.T) {
+	for _, tc := range []struct {
+		control string
+		reason  string
+	}{
+		{"nosession", "no-session no-credential control"},
+		{"neverissued", "never-issued session-id control"},
+	} {
+		for _, shape := range []string{"429", "503", "internal-error", "temporary-error"} {
+			t.Run(tc.control+"/"+shape, func(t *testing.T) {
+				srv := sessionCredServer(t, "session-authenticates:"+tc.control+"-"+shape)
+				defer srv.Close()
+				findings, err := runSessionCred(t, srv)
+				if tc.control == "neverissued" {
+					assertSessionRisk(t, findings, err, tc.reason)
+				} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("unfinished control without suspicious behavior: findings=%+v err=%v", findings, err)
+				}
+			})
+		}
 	}
 }
 
@@ -509,38 +635,59 @@ func TestSessionAsCredential_NoAnonymousSessionIsInconclusive(t *testing.T) {
 	}
 }
 
-func TestSessionAsCredential_IncompleteCandidateIsNotMaskedByLaterCleanPath(t *testing.T) {
+func TestSessionAsCredential_IncompleteCandidateIsNotMaskedByLaterResult(t *testing.T) {
 	for _, tc := range []struct {
 		mode   string
 		reason string
+		risk   int
 	}{
-		{"open-init-no-anon-session", "anonymous handshake"},
-		{"session-authenticates:authed-list-503", "credentialled call"},
+		{"open-init-no-anon-session", "anonymous handshake", 0},
+		{"session-authenticates:authed-list-503", "credentialled call", 0},
+		{"session-authenticates:nosession-null", "no-session no-credential control", 0},
+		{"session-authenticates:neverissued-empty-result", "never-issued session-id control", 1},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			incomplete := sessionCredServer(t, tc.mode)
-			defer incomplete.Close()
-			clean := sessionCredServer(t, "token-required")
-			defer clean.Close()
+		for _, laterMode := range []string{"token-required", "session-authenticates"} {
+			t.Run(tc.mode+"/"+laterMode, func(t *testing.T) {
+				incomplete := sessionCredServer(t, tc.mode)
+				defer incomplete.Close()
+				later := sessionCredServer(t, laterMode)
+				defer later.Close()
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/mcp":
-					incomplete.Config.Handler.ServeHTTP(w, r)
-				case "/":
-					clean.Config.Handler.ServeHTTP(w, r)
-				default:
-					http.NotFound(w, r)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/mcp":
+						incomplete.Config.Handler.ServeHTTP(w, r)
+					case "/":
+						later.Config.Handler.ServeHTTP(w, r)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+
+				findings, err := runSessionCred(t, srv)
+				want := tc.risk
+				if laterMode == "session-authenticates" {
+					want++
 				}
-			}))
-			defer srv.Close()
-
-			findings, err := runSessionCred(t, srv)
-			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
-				!strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), srv.URL+"/mcp") {
-				t.Fatalf("later clean path must not hide the /mcp failure: findings=%+v err=%v", findings, err)
-			}
-		})
+				if len(findings) != want || !errors.Is(err, attack.ErrInconclusive) ||
+					!strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), srv.URL+"/mcp") {
+					t.Fatalf("later result must not hide the /mcp failure: findings=%+v err=%v", findings, err)
+				}
+				if tc.risk > 0 {
+					assertSessionRisk(t, findings[:tc.risk], err, tc.reason)
+					if findings[0].TargetURL != srv.URL+"/mcp" {
+						t.Fatalf("risk must name the incomplete endpoint: %+v", findings[0])
+					}
+				}
+				if laterMode == "session-authenticates" {
+					confirmed := findings[len(findings)-1]
+					if confirmed.Confidence != attack.ConfirmedExploit || confirmed.Severity != "high" || confirmed.TargetURL != srv.URL+"/" {
+						t.Fatalf("later confirmed finding was lost: %+v", confirmed)
+					}
+				}
+			})
+		}
 	}
 }
 
