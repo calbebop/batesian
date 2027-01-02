@@ -509,7 +509,7 @@ batesian scan --target http://127.0.0.1:7809 --rule-ids mcp-vulnerable-version-0
 ```
 
 The six postures differ only in `serverInfo`: four affected `mcp-git` versions,
-the fixed 2026.12.18 release, and an unrelated identity. The patched and
+the fixed 2027.1.1 release, and an unrelated identity. The patched and
 unknown postures pin the upper range boundary and exact identity match. Only
 `initialize` is served; the rule reads identity and nothing else.
 

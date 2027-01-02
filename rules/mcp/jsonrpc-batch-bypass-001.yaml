@@ -19,16 +19,22 @@ info:
     and confirms a bypass only when the wrapping is the deciding factor:
 
       1. Control: the request as a plain JSON-RPC object, unauthenticated. The
-         server must REJECT it (HTTP 401/403 or a JSON-RPC auth error) for there
-         to be a gate to bypass.
+         server must reject it with HTTP 401/403 or a JSON-RPC auth error.
       2. Test: the same request as a one-element batch array, unauthenticated. A
          CONFIRMED finding is raised only when the batch is PROCESSED and returns a
          result while the single object was rejected.
 
+    HTTP 401/403 is sufficient regardless of the response body. For a JSON-RPC
+    auth error, the control accepts a matching numeric ID, a null ID, or a missing
+    ID. Numeric IDs are compared by exact value; string IDs remain distinct.
+    The result must be absent or null. An unjudged control skips the batch and
+    returns ErrInconclusive without a finding. A later confirmed finding is
+    returned alongside the earlier inconclusive reason.
+
     Two gate shapes are probed: an auth gate on initialize itself, and a per-method
     gate on tools/resources/prompts list when initialize is open. A server that
-    rejects the batch the same way, or rejects the array outright (the compliant
-    behaviour), produces no finding.
+    rejects the batch the same way, including an auth error with no ID, or rejects
+    the array outright (the compliant behaviour), produces no finding.
 
     SAFETY: the rule only sends initialize and *list (enumeration) requests. It
     never invokes a tool, sends a message, or mutates state.
