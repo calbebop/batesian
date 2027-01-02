@@ -207,7 +207,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-header-body-split-001` | [Modern Header/Body Mismatch](#mcp-header-body-split-001) | Medium | indicator | CWE-436 |
 | `mcp-json-key-alias-001` | [JSON-RPC Method Key Alias](#mcp-json-key-alias-001) | Low | indicator | CWE-436 |
 | `mcp-param-header-mismatch-001` | [Annotated Parameter Header/Body Mismatch](#mcp-param-header-mismatch-001) | Medium | indicator | CWE-436 |
-| `mcp-sse-resume-replay-001` | [SSE Resumption Cross-Session Replay](#mcp-sse-resume-replay-001) | High | confirmed | CWE-488 |
+| `mcp-sse-resume-replay-001` | [SSE Resumption Cross-Session Replay](#mcp-sse-resume-replay-001) | High / Medium | confirmed / indicator | CWE-488 |
 | `mcp-oauth-metadata-ssrf-001` | [OAuth DCR Metadata Fetch](#mcp-oauth-metadata-ssrf-001) | Info / High | indicator / confirmed | CWE-918 |
 | `mcp-secret-canary-001` | [Credential Canary Reflected in Responses](#mcp-secret-canary-001) | Medium | confirmed | CWE-522 |
 | `mcp-confused-deputy-001` | [OAuth Confused Deputy via redirect_uri](#mcp-confused-deputy-001) | High / Medium | confirmed / indicator | CWE-441 |
@@ -1033,23 +1033,65 @@ unfinished listing is not graded as clean.
 
 ### mcp-sse-resume-replay-001
 
-**SSE Resumption Cross-Session Replay (Last-Event-ID)** | Severity: High | CWE-488
+**SSE Resumption Cross-Session Replay (Last-Event-ID)** | Severity: High / Medium | confirmed / indicator | CWE-488
 
-The legacy Streamable HTTP transport allows SSE resumption with `Last-Event-ID`
-and forbids replay from another stream. The rule opens two distinct server-minted
-sessions and reads each session's own SSE stream. When a stream supplies a
-checkpoint and a later session-labeled event, the other session attempts to
-resume from that checkpoint. A **confirmed** finding requires the later event's
-ID and data to match on the receiving stream. A shared broadcast without
-session-specific evidence is inconclusive. A negative result requires the
-receiving session's own stream to work; an unavailable stream or timed-out
-resume is **not tested**. A finding in one direction survives an incomplete
-check in the other.
+The legacy Streamable HTTP transport allows SSE resumption with Last-Event-ID
+and forbids replay from another stream. The rule reads session A before creating
+session B, then reads B. Each source needs an opaque checkpoint and a later event
+whose session field names that source. Both cross-session resumes run next,
+before any further ordinary GET can evict the checkpoints from a shared buffer.
 
-Configured principal tokens and identity headers are sent on initialization and
-stream requests. The rule attempts a bounded DELETE for server-issued sessions,
-including incomplete handshakes. The 2026-07-28 revision removed this
-resumability mechanism.
+A matching event ID and data in this phase is only a **medium risk indicator**
+with ErrInconclusive. The receiver was disconnected during the source capture.
+A public event sent at that time can look like private replay.
+
+Only a first-phase match starts confirmation. Both ordinary streams open
+concurrently and share a three-second deadline. Each event gets a read timestamp.
+A source checkpoint or marker must arrive at least 500 ms after both valid SSE
+responses arrive and at least 500 ms before the deadline. Both readers drain
+independently. The receiver's whole window is used for comparison. The rule then
+resumes each matched direction from its new source checkpoint. A **high confirmed**
+finding requires an exact replay match, a completed source and resume, and a
+receiving stream that stayed readable through the shared deadline. Every counted
+marker returned by the resume must be absent from that receiving stream. A mix
+of shared and absent markers stays medium with ErrInconclusive. A receiver that
+closes early cannot establish absence, even if it sent other events.
+
+A confirmed second phase still counts when the original matched data is shared.
+Otherwise, discard a direction when the receiver's ordinary stream contains
+all the original matched data. If nothing else settles the check, the result is
+ErrInconclusive.
+Different, later broadcasts keep the medium indicator with ErrInconclusive.
+The evidence says that later events were also sent to the other session.
+Private matches can still confirm another direction.
+Refused concurrent streams, no new markers, late headers, short timeouts, and
+failed second-phase resumes keep the first-phase indicator. They never erase
+the original observation.
+
+Complete source events survive a trailing deadline error, including the HTTP
+client's timeout. Controls remain stricter. Parent cancellation, early client
+timeouts, broken reads, and byte or event limits leave a control unfinished.
+A resume also completes as soon as every marker has an exact ID and data match.
+Errors after that point do not matter. Otherwise a full resume window counts as
+complete with or without a match. A completed negative resume does not require
+a separate control. A 404 is a refusal when the receiver's ordinary stream just
+worked; otherwise it is inconclusive.
+A 409 stays inconclusive. An unfinished check without a match returns
+ErrInconclusive without a finding.
+
+The rule sends at most 14 requests to an endpoint, including setup and cleanup, or
+ten when the first phase has no match. Each stream is read for up to three seconds,
+4 MiB or 256 events. A server that keeps its streams open takes about 12 seconds
+when nothing matches. The stream reads take at most about 18 seconds. Open streams
+that replay every marker promptly normally need about nine seconds.
+
+Configured principal credentials and headers cover setup, streams, and cleanup.
+Reports omit raw payloads, session and event IDs, and URL credentials. Cleanup
+attempts a bounded DELETE for each distinct session whose ID was returned,
+even after cancellation. If a server returns a session ID but the rest of its
+initialize response can't be read, that session is not closed.
+
+The 2026-07-28 revision removed this resumability mechanism.
 
 ---
 
