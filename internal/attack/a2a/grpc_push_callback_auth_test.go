@@ -45,6 +45,7 @@ func TestGRPCPushCallbackAuthOfficialSDK(t *testing.T) {
 		{mode: "push-card-mismatch", inconclusive: true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			target, grpcTarget, fixture, _ := newGRPCTaskFixture(t, tc.mode)
 			state := &attack.TargetState{}
 			opts := attack.Options{A2AGRPCTarget: grpcTarget,
