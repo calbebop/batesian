@@ -1138,10 +1138,11 @@ object (for example "allow initialize, require auth for everything else", keyed 
 fire and the dispatcher runs each element. Detection sends the **identical**
 request twice, differing only in batch wrapping: a single object (control) and a
 one-element array (test). A **confirmed** finding is raised only when the control
-is rejected (HTTP 401/403 or a JSON-RPC auth error) but the batch is processed and
-returns a result. Two gate shapes are probed: an auth gate on `initialize`, and a
-per-method gate on `tools/resources/prompts` list when `initialize` is open. A
-server that rejects the batch the same way, or rejects the array outright,
+is rejected (HTTP 401/403 or a JSON-RPC auth error for that request) but the batch
+is processed and returns a result. An auth error carrying another request's ID is
+not a valid control, so that check is incomplete. Two gate shapes are probed: an
+auth gate on `initialize`, and a per-method gate on `tools/resources/prompts` list
+when `initialize` is open. A server that rejects the batch the same way, or rejects the array outright,
 produces no finding. The rule only sends `initialize` and `*list` requests; it
 never invokes a tool or mutates state.
 

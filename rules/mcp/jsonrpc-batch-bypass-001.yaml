@@ -19,8 +19,8 @@ info:
     and confirms a bypass only when the wrapping is the deciding factor:
 
       1. Control: the request as a plain JSON-RPC object, unauthenticated. The
-         server must REJECT it (HTTP 401/403 or a JSON-RPC auth error) for there
-         to be a gate to bypass.
+         server must REJECT it (HTTP 401/403 or a JSON-RPC auth error for this
+         request) for there to be a gate to bypass.
       2. Test: the same request as a one-element batch array, unauthenticated. A
          CONFIRMED finding is raised only when the batch is PROCESSED and returns a
          result while the single object was rejected.

@@ -178,6 +178,63 @@ func TestBatchBypass_MethodGate(t *testing.T) {
 	}
 }
 
+func TestBatchBypass_ControlAuthCorrelation(t *testing.T) {
+	base := batchServer("open")
+	defer base.Close()
+
+	for _, gate := range []struct{ method, id string }{
+		{"initialize", "1"}, {"tools/list", "2"},
+	} {
+		for _, tc := range []struct {
+			name         string
+			status       int
+			body         string
+			inconclusive bool
+		}{
+			{"matching-id", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"null-id", http.StatusOK, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"unrelated-id-200", http.StatusOK, `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"unrelated-id-400", http.StatusBadRequest, `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"http-401-unrelated-body", http.StatusUnauthorized, `unrelated body`, false},
+			{"http-401-empty-body", http.StatusUnauthorized, "", false},
+		} {
+			t.Run(gate.method+"/"+tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					var req struct {
+						Method string `json:"method"`
+					}
+					if json.Unmarshal(raw, &req) == nil && req.Method == gate.method {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, strings.ReplaceAll(tc.body, "$id", gate.id))
+						return
+					}
+					// Keep valid batch results and the rest of the MCP handshake.
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					base.Config.Handler.ServeHTTP(w, r)
+				}))
+				defer srv.Close()
+
+				exec := mcpattack.NewBatchBypassExecutor(attack.RuleContext{ID: "mcp-jsonrpc-batch-bypass-001"})
+				findings, err := exec.Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5})
+				if tc.inconclusive {
+					if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+						t.Fatalf("uncorrelated control: findings=%+v, err=%v", findings, err)
+					}
+					if gate.method == "tools/list" && !strings.Contains(err.Error(), gate.method) {
+						t.Fatalf("expected incomplete %s control, got %v", gate.method, err)
+					}
+					return
+				}
+				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+					t.Fatalf("expected confirmed bypass: findings=%+v, err=%v", findings, err)
+				}
+			})
+		}
+	}
+}
+
 func TestBatchBypass_RetainsFindingAfterIncompleteMethod(t *testing.T) {
 	srv := batchServer("bypass-after-incomplete")
 	defer srv.Close()

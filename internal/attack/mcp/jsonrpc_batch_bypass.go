@@ -74,7 +74,7 @@ func (e *BatchBypassExecutor) probeEndpoint(ctx context.Context, client *attack.
 	}
 
 	switch {
-	case isAuthRejection(ctrl):
+	case isAuthRejection(ctrl, 1):
 		// The server gates initialize itself. Does a one-element batch slip past?
 		test, err := client.POST(ctx, ep, nil, []interface{}{initObj})
 		version := "2025-03-26"
@@ -153,7 +153,7 @@ func (e *BatchBypassExecutor) probeMethodGate(ctx context.Context, client *attac
 		}
 		// Only a gated method is a bypass target: if the single request already
 		// succeeds, there is no auth boundary to bypass.
-		if !isAuthRejection(ctrl) {
+		if !isAuthRejection(ctrl, 2) {
 			continue
 		}
 		test, err := client.POST(ctx, session.Endpoint, session.header(), []interface{}{obj})
@@ -187,8 +187,11 @@ func ambiguousMCPSingleResponse(resp *attack.Response, requestID int) bool {
 		resp.StatusCode >= 500 || resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return true
 	}
-	if !resp.IsSuccess() || isAuthRejection(resp) {
+	if isAuthRejection(resp, requestID) {
 		return false
+	}
+	if !resp.IsSuccess() {
+		return hasAuthError(resp.Body) // an auth error for some other request
 	}
 	var response struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -263,20 +266,31 @@ func (e *BatchBypassExecutor) finding(ep, method, detail string) []attack.Findin
 
 // isAuthRejection reports whether a response is an authentication/authorization
 // rejection: an HTTP 401/403, or a JSON-RPC error carrying auth semantics (some
-// servers answer 200 with an error envelope). A non-auth rejection (parse error,
-// invalid request) is deliberately not counted, so the rule never attributes an
-// unrelated failure to an auth bypass.
-func isAuthRejection(resp *attack.Response) bool {
+// servers answer 200 with an error envelope). The error must carry the request ID,
+// or null from a gate that rejects before reading the request. A non-auth
+// rejection (parse error, invalid request) is deliberately not counted, so the
+// rule never attributes an unrelated failure to an auth bypass.
+func isAuthRejection(resp *attack.Response, requestID int) bool {
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return true
 	}
+	if !hasAuthError(resp.Body) {
+		return false
+	}
+	body, ok := parseResponseBody(resp.Body)
+	return ok && validRPCError(body) && (body["id"] == nil || matchesRPCID(body, requestID))
+}
+
+// hasAuthError reports whether a body carries an error with auth wording,
+// whichever request it answers.
+func hasAuthError(body []byte) bool {
 	var obj struct {
 		Error *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(resp.Body, &obj); err != nil || obj.Error == nil {
+	if err := json.Unmarshal(body, &obj); err != nil || obj.Error == nil {
 		return false
 	}
 	// authFlavoredError is this package's shared predicate. The inline list here
