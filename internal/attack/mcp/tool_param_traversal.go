@@ -433,7 +433,11 @@ func hasTraversalRefusal(diagnostic, baselineDiagnostic string, lookup bool) (re
 	diagnostic = strings.ReplaceAll(strings.ToLower(diagnostic), "operation not permitted", "")
 	baselineDiagnostic = strings.ToLower(baselineDiagnostic)
 	for _, refusal := range traversalRefusal.FindAllString(diagnostic, -1) {
-		if lookup && definiteFailedLookup.MatchString(diagnostic) && strings.Contains(baselineDiagnostic, refusal) {
+		if definiteFailedLookup.MatchString(diagnostic) && strings.Contains(baselineDiagnostic, refusal) {
+			if !lookup {
+				ambiguous = true
+				continue
+			}
 			switch refusal {
 			case "request refused", "rejected", "not allowed", "not permitted", "isn't permitted":
 				// Shared generic wrappers do not rule out a lookup.
@@ -479,9 +483,11 @@ func leakedPath(text, canary string, isError bool) (string, bool, string) {
 		}
 		diagnostic := strings.ReplaceAll(line, trimmed, "")
 		messageDiagnostic := strings.ReplaceAll(text, trimmed, "")
-		// Borrow missing-file wording only from an otherwise empty reply.
+		// Borrow missing-file wording only from an otherwise empty reply,
+		// without path separators in the remaining lines.
+		rest := strings.Replace(text, line, "", 1)
 		if onlyPunctuation.MatchString(strings.Replace(line, trimmed, "", 1)) &&
-			onlyFailedLookup.MatchString(strings.Replace(text, line, "", 1)) {
+			!strings.ContainsAny(rest, `/\`) && onlyFailedLookup.MatchString(rest) {
 			diagnostic = messageDiagnostic
 		}
 		// A bare path proves a lookup only when it is the whole error reply.
