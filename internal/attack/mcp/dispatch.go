@@ -227,3 +227,23 @@ func classifyAuthAccess(resp *attack.Response, err error, expectedID int) access
 	}
 	return accessUndetermined
 }
+
+// hasToolListing reports whether a tools/list result carries a tools array. A
+// null or empty result answers the request without listing anything.
+func hasToolListing(body map[string]interface{}) bool {
+	result, _ := body["result"].(map[string]interface{})
+	_, ok := result["tools"].([]interface{})
+	return ok
+}
+
+// requireToolListing downgrades a granted tools/list verdict to undetermined
+// when the result has no tools array.
+func requireToolListing(verdict accessVerdict, resp *attack.Response) accessVerdict {
+	if verdict != accessGranted {
+		return verdict
+	}
+	if body, ok := parseResponseBody(resp.Body); !ok || !hasToolListing(body) {
+		return accessUndetermined
+	}
+	return accessGranted
+}

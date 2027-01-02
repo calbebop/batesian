@@ -105,7 +105,8 @@ func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httpte
 				counter++
 				sid = fmt.Sprintf("srv-%d", counter)
 			case "fixable", "notify-502", "notify-rpc-error", "followup-plain-200", "followup-wrong-id", "followup-rpc-error",
-				"cross-principal-502", "cross-principal-plain-200", "cross-principal-refused":
+				"followup-null", "followup-empty-result", "control-empty-result",
+				"cross-principal-502", "cross-principal-plain-200", "cross-principal-refused", "cross-principal-empty-result":
 				if supplied != "" {
 					sid = supplied // VULNERABLE: trusts the client-chosen id
 				} else {
@@ -145,6 +146,16 @@ func fixationServer(t *testing.T, mode string, onDelete ...func(string)) *httpte
 		case "tools/list":
 			if r.Header.Get("Mcp-Protocol-Version") != "2025-03-26" {
 				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if (mode == "followup-null" || mode == "followup-empty-result") && strings.HasPrefix(supplied, "batesian-fixed-") ||
+				mode == "control-empty-result" && strings.HasPrefix(supplied, "batesian-unseeded-") ||
+				mode == "cross-principal-empty-result" && r.Header.Get("Authorization") == "Bearer victim-token" {
+				var result interface{} = map[string]interface{}{}
+				if mode == "followup-null" {
+					result = nil
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "result": result})
 				return
 			}
 			if r.Header.Get("Authorization") == "Bearer victim-token" {
@@ -341,22 +352,32 @@ func TestSessionFixation_CrossPrincipal(t *testing.T) {
 }
 
 func TestSessionFixation_UnjudgedFollowUp(t *testing.T) {
-	for _, mode := range []string{"followup-plain-200", "followup-wrong-id", "followup-rpc-error"} {
-		t.Run(mode, func(t *testing.T) {
-			srv := fixationServer(t, mode)
+	for _, tt := range []struct {
+		mode   string
+		reason string
+	}{
+		{"followup-plain-200", "follow-up call"},
+		{"followup-wrong-id", "follow-up call"},
+		{"followup-rpc-error", "follow-up call"},
+		{"followup-null", "follow-up call"},
+		{"followup-empty-result", "follow-up call"},
+		{"control-empty-result", "never-initialized control"},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			srv := fixationServer(t, tt.mode)
 			defer srv.Close()
 
 			findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).
 				Execute(context.Background(), srv.URL, testOpts())
-			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
-				t.Fatalf("want incomplete follow-up without findings, got findings=%+v err=%v", findings, err)
+			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("want incomplete %s without findings, got findings=%+v err=%v", tt.reason, findings, err)
 			}
 		})
 	}
 }
 
 func TestSessionFixation_UnjudgedCrossPrincipal(t *testing.T) {
-	for _, mode := range []string{"cross-principal-502", "cross-principal-plain-200"} {
+	for _, mode := range []string{"cross-principal-502", "cross-principal-plain-200", "cross-principal-empty-result"} {
 		t.Run(mode, func(t *testing.T) {
 			srv := fixationServer(t, mode)
 			defer srv.Close()

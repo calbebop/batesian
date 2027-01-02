@@ -49,6 +49,8 @@ type sessionCredStats struct {
 func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *httptest.Server {
 	t.Helper()
 	const validToken = "operator-token"
+	// An optional response variant changes only the named handshake or call.
+	mode, response, _ := strings.Cut(mode, ":")
 	strict := strings.HasSuffix(mode, "-strict")
 	mode = strings.TrimSuffix(mode, "-strict")
 	rejectAnonNotification := strings.HasSuffix(mode, "-anon-notification-error")
@@ -118,6 +120,10 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 				bornAuthed[s] = authed
 				w.Header().Set("Mcp-Session-Id", s)
 			}
+			if response == "authed-init-empty" && authed || response == "anon-init-empty" && !authed {
+				result(map[string]interface{}{})
+				return
+			}
 			result(map[string]interface{}{
 				"protocolVersion": "2025-06-18",
 				"serverInfo":      map[string]interface{}{"name": "sc", "version": "1"},
@@ -155,6 +161,10 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 			}
 			if strict && !initialized[sid] {
 				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			if response == "authed-list-503" && authed {
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			ok := false
@@ -199,6 +209,19 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 				refuse()
 				return
 			}
+			if !authed && issued[sid] {
+				switch response {
+				case "stripped-null":
+					result(nil)
+					return
+				case "stripped-empty-result":
+					result(map[string]interface{}{})
+					return
+				case "stripped-empty-tools":
+					result(map[string]interface{}{"tools": []interface{}{}})
+					return
+				}
+			}
 			result(map[string]interface{}{"tools": []interface{}{map[string]interface{}{"name": "echo"}}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id,
@@ -213,6 +236,33 @@ func runSessionCred(t *testing.T, srv *httptest.Server) ([]attack.Finding, error
 	return exec.Execute(context.Background(), srv.URL, attack.Options{
 		TimeoutSeconds: 5, Token: "operator-token",
 	})
+}
+
+func TestSessionAsCredential_ResultShape(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		reason string
+	}{
+		{"session-authenticates:stripped-null", "credential-stripped call"},
+		{"session-authenticates:stripped-empty-result", "credential-stripped call"},
+		{"session-authenticates:stripped-empty-tools", ""},
+		{"session-authenticates:authed-init-empty", "did not complete an MCP handshake"},
+		{"open-init-session-auth:anon-init-empty", "anonymous initialize control"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			srv := sessionCredServer(t, tc.mode)
+			defer srv.Close()
+
+			findings, err := runSessionCred(t, srv)
+			if tc.reason == "" {
+				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+					t.Fatalf("empty tools array must confirm: findings=%+v err=%v", findings, err)
+				}
+			} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("incomplete result must be inconclusive: findings=%+v err=%v", findings, err)
+			}
+		})
+	}
 }
 
 // The finding: a request carrying no credential is answered because it presents a
@@ -460,27 +510,37 @@ func TestSessionAsCredential_NoAnonymousSessionIsInconclusive(t *testing.T) {
 }
 
 func TestSessionAsCredential_IncompleteCandidateIsNotMaskedByLaterCleanPath(t *testing.T) {
-	incomplete := sessionCredServer(t, "open-init-no-anon-session")
-	defer incomplete.Close()
-	clean := sessionCredServer(t, "token-required")
-	defer clean.Close()
+	for _, tc := range []struct {
+		mode   string
+		reason string
+	}{
+		{"open-init-no-anon-session", "anonymous handshake"},
+		{"session-authenticates:authed-list-503", "credentialled call"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			incomplete := sessionCredServer(t, tc.mode)
+			defer incomplete.Close()
+			clean := sessionCredServer(t, "token-required")
+			defer clean.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/mcp":
-			incomplete.Config.Handler.ServeHTTP(w, r)
-		case "/":
-			clean.Config.Handler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/mcp":
+					incomplete.Config.Handler.ServeHTTP(w, r)
+				case "/":
+					clean.Config.Handler.ServeHTTP(w, r)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
 
-	findings, err := runSessionCred(t, srv)
-	if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
-		!strings.Contains(err.Error(), "anonymous handshake") {
-		t.Fatalf("later clean path must not hide the incomplete control: findings=%+v err=%v", findings, err)
+			findings, err := runSessionCred(t, srv)
+			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
+				!strings.Contains(err.Error(), tc.reason) || !strings.Contains(err.Error(), srv.URL+"/mcp") {
+				t.Fatalf("later clean path must not hide the /mcp failure: findings=%+v err=%v", findings, err)
+			}
+		})
 	}
 }
 

@@ -125,7 +125,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 		return nil, nil // server did not adopt the pre-seeded id - secure
 	case accessUndetermined:
 		return nil, fmt.Errorf("%w: the follow-up call presenting the client-chosen session id at %s "+
-			"returned neither a result nor a refusal, so whether the server adopted it was never "+
+			"returned neither a tool listing nor a refusal, so whether the server adopted it was never "+
 			"observed", attack.ErrInconclusive, ep)
 	}
 
@@ -138,7 +138,7 @@ func (e *SessionFixationExecutor) ExecuteChained(ctx context.Context, target str
 	case accessGranted:
 		return nil, nil
 	case accessUndetermined:
-		return nil, fmt.Errorf("%w: the never-initialized control id at %s returned neither a result "+
+		return nil, fmt.Errorf("%w: the never-initialized control id at %s returned neither a tool listing "+
 			"nor a refusal, so whether this server enforces sessions at all could not be established, "+
 			"and without that a client-chosen id being accepted proves nothing",
 			attack.ErrInconclusive, ep)
@@ -231,7 +231,8 @@ func sessionRefusalError(body []byte) bool {
 
 // sessionAccepted reports whether a follow-up call presenting sessionID is
 // accepted as a valid session. An unrecognized session yields HTTP 404. A 2xx
-// response needs a matching JSON-RPC result; an unrelated error proves nothing.
+// response needs a matching tool listing; an empty result or an unrelated error
+// proves nothing.
 func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *attack.HTTPClient, session mcpSession, extraHeaders map[string]string) accessVerdict {
 	headers := session.header()
 	for k, v := range extraHeaders {
@@ -268,7 +269,7 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 	if validRPCError(response) && sessionRefusal {
 		return accessRefused
 	}
-	if validRPCResult(response) {
+	if validRPCResult(response) && hasToolListing(response) {
 		return accessGranted
 	}
 	return accessUndetermined

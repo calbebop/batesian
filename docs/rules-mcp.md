@@ -910,6 +910,9 @@ on servers that track no sessions at all:
    must be **rejected** (404). If it is also accepted, the server enforces no
    sessions at all (not fixation) and the finding is suppressed.
 
+A call counts as accepted only when its result carries a `tools` array. An empty
+or null result leaves the check incomplete.
+
 A **confirmed** finding is raised only when the pre-seeded id is accepted while
 the un-initialized id is rejected - proving sessions are enforced yet a
 client-supplied identifier was trusted. When two principals are configured, a
@@ -1190,8 +1193,13 @@ sessions when the comparison ends.
    authorization, so the issued id is not what decided it.
 6. `tools/list` presenting the **real** session id and no credential.
 
+The handshakes must complete in full, and a `tools/list` call counts as answered
+only when its result carries a `tools` array. An empty or null result leaves the
+check incomplete.
+
 If the real session expires during the comparison, the result is inconclusive
-rather than clean.
+rather than clean. The same applies when a check fails at one candidate endpoint
+and a later one comes back clean.
 
 A **confirmed** finding is raised only when step 6 is answered. Steps 5 and 6 are
 the same request differing in one detail, so the session id is provably the

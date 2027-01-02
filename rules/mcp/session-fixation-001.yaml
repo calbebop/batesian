@@ -28,6 +28,9 @@ info:
          live session WHILE an un-initialized id is rejected - proving the server
          does enforce sessions yet trusted a client-supplied identifier.
 
+    A call counts as accepted only when its result carries a tools array. An empty
+    or null result leaves the check incomplete.
+
     When two principals are configured, the rule additionally shows a second
     principal borrowing the pre-seeded session, with hop-by-hop provenance.
 
