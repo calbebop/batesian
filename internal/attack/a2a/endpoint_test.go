@@ -586,6 +586,44 @@ func TestResolveA2AEndpoint_MCPServerIsNotAnA2AEndpoint(t *testing.T) {
 	}
 }
 
+func TestLegacyMCPInitializeResult_RequiresCorrelatedShape(t *testing.T) {
+	const id = "probe-1"
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"valid", `{"jsonrpc":"2.0","id":"probe-1","result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"mcp","version":"1"}}}`, true},
+		{"wrong id", `{"jsonrpc":"2.0","id":"other","result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"mcp","version":"1"}}}`, false},
+		{"bare version", `{"jsonrpc":"2.0","id":"probe-1","result":{"protocolVersion":"2025-06-18"}}`, false},
+		{"version in nested data", `{"jsonrpc":"2.0","id":"probe-1","result":{"data":{"protocolVersion":"2025-06-18"}}}`, false},
+		{"missing server info", `{"jsonrpc":"2.0","id":"probe-1","result":{"protocolVersion":"2025-06-18","capabilities":{}}}`, false},
+		{"missing capabilities", `{"jsonrpc":"2.0","id":"probe-1","result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"mcp","version":"1"}}}`, false},
+		{"error", `{"jsonrpc":"2.0","id":"probe-1","error":{"code":-32601,"message":"Method not found"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := legacyMCPInitializeResult([]byte(tc.body), id); got != tc.want {
+				t.Errorf("legacyMCPInitializeResult = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveA2AEndpoint_UncorrelatedInitializeReplyDoesNotHideA2A(t *testing.T) {
+	srv := jsonRPCServer(func(method string, id json.RawMessage) string {
+		if method == "initialize" {
+			return `{"jsonrpc":"2.0","id":"other","result":{"protocolVersion":"2025-11-25",` +
+				`"capabilities":{},"serverInfo":{"name":"mcp","version":"1"}}}`
+		}
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}`, id)
+	})
+	defer srv.Close()
+
+	if _, ok := resolveA2AEndpoint(context.Background(), newClient(srv.URL), srv.URL); !ok {
+		t.Fatal("an unrelated initialize reply must not hide a potential A2A endpoint")
+	}
+}
+
 func TestResolveA2AEndpoint_ModernOnlyMCPIsNotAnA2AEndpoint(t *testing.T) {
 	var discoveryCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -788,14 +826,15 @@ func TestResolveA2AEndpoint_MCPServerShapesAreRejected(t *testing.T) {
 		// the body contains "jsonrpc" like every JSON-RPC message.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
-				Method string `json:"method"`
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
 			}
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &req)
 			w.Header().Set("Content-Type", "application/json")
 			if req.Method == "initialize" {
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",` +
-					`"serverInfo":{"name":"csharp","version":"1"},"capabilities":{}}}`))
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18",`+
+					`"serverInfo":{"name":"csharp","version":"1"},"capabilities":{}}}`, req.ID)
 				return
 			}
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"d","error":{"code":-32000,"message":` +
@@ -902,7 +941,10 @@ func TestResolveA2AEndpoint_GenericErrorNeedsCorroboration(t *testing.T) {
 				if req.Method == "initialize" {
 					_ = json.NewEncoder(w).Encode(map[string]interface{}{
 						"jsonrpc": "2.0", "id": req.ID,
-						"result": map[string]interface{}{"protocolVersion": "2025-11-25"},
+						"result": map[string]interface{}{
+							"protocolVersion": "2025-11-25", "capabilities": map[string]interface{}{},
+							"serverInfo": map[string]string{"name": "mcp", "version": "1.0"},
+						},
 					})
 					return
 				}
