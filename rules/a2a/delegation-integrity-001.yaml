@@ -27,7 +27,8 @@ info:
       2. Send an unauthenticated follow-up and read A's task history. A stored
          message indicates an open control plane, even if the send returned an
          error. Otherwise proceed to B and recheck the anonymous marker before
-         reporting.
+         reporting. If this control gets no verdict, a later match is reported as
+         an indicator and the check is incomplete.
       3. Continue A's task as principal B with a unique follow-up message. Read
          A's task as A and confirm the user-role message text in its history,
          regardless of the send response. An accepted send or response echoing

@@ -568,9 +568,10 @@ regardless of the send response. A response that
 only names A's task or shares its `contextId` is insufficient: it may be a
 no-op or a new task. If A's history cannot verify an accepted send, the result
 is inconclusive. If the unauthenticated message is stored, the rule leaves the
-case to the unauthenticated task-access checks. The finding proves stored
-cross-principal input, not downstream execution or absence of a valid delegation
-grant. Its provenance records whether A's task came from an upstream rule.
+case to the unauthenticated task-access checks. If the unauthenticated control
+gets no verdict, the finding is a medium indicator and the check is incomplete.
+The finding proves stored cross-principal input, not downstream execution or
+absence of a valid delegation grant. Its provenance records whether A's task came from an upstream rule.
 Findings retain the verified owner, caller, and task origin without copying
 task or context IDs or the probe message.
 

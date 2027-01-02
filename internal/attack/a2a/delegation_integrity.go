@@ -126,7 +126,15 @@ func (e *DelegationIntegrityExecutor) ExecuteChained(ctx context.Context, target
 	case continuationUnsupported:
 		anonymousEvidence = "unsupported; no stored message observed"
 	}
-	return []attack.Finding{e.finding(endpoint, a, b, anonymousEvidence, consumed)}, nil
+	finding := e.finding(endpoint, a, b, anonymousEvidence, consumed)
+	if anonymousOutcome == continuationUnobserved || anonymousOutcome == continuationUnsupported {
+		// Without the control, an endpoint open to everyone looks the same.
+		finding.Severity = "medium"
+		finding.Confidence = attack.RiskIndicator
+		finding.Description += " The unauthenticated control gave no verdict, so the endpoint may accept " +
+			"messages from any caller. Verify that it rejects unauthenticated messages."
+	}
+	return []attack.Finding{finding}, nil
 }
 
 // consumeOwnedTask finds an upstream task owned by A.
@@ -398,7 +406,7 @@ func (e *DelegationIntegrityExecutor) finding(endpoint string, owner, attacker a
 		Description: fmt.Sprintf(
 			"Principal %q sent a follow-up to a task owned by principal %q. "+
 				"The unique probe message appeared in the owner's task history. Unauthenticated "+
-				"control: %s. This confirms cross-principal input to the task; downstream "+
+				"control: %s. This shows cross-principal input to the task; downstream "+
 				"execution was not verified. Confirm whether the caller was an intended delegate. "+
 				"Owner task origin: %s.",
 			attacker.Name, owner.Name, anonymousOutcome, origin),

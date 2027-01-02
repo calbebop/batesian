@@ -289,6 +289,9 @@ func TestDelegation_Vulnerable(t *testing.T) {
 	if f.Confidence != attack.ConfirmedExploit || f.Severity != "high" {
 		t.Errorf("want high/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
 	}
+	if !strings.Contains(f.Evidence, "unauthenticated continuation: denied; no stored message observed") {
+		t.Errorf("anonymous denial missing from evidence: %s", f.Evidence)
+	}
 	if len(f.Chain) != 2 || f.Chain[1].Principal != "tenant-b" {
 		t.Errorf("expected 2-hop chain with tenant-b continuing, got %+v", f.Chain)
 	}
@@ -480,6 +483,13 @@ func TestDelegation_UnjudgedAnonymousControlRetainsFinding(t *testing.T) {
 			if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) {
 				t.Fatalf("want partial delegation finding, got findings=%+v err=%v", findings, err)
 			}
+			f := findings[0]
+			if f.Confidence != attack.RiskIndicator || f.Severity != "medium" {
+				t.Errorf("want medium/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
+			}
+			if !strings.Contains(f.Description, "The unauthenticated control gave no verdict, so the endpoint may accept messages from any caller. Verify that it rejects unauthenticated messages.") {
+				t.Errorf("anonymous control manual verification text missing: %s", f.Description)
+			}
 			if !strings.Contains(findings[0].Evidence, "unauthenticated continuation: "+tc.evidence) {
 				t.Fatalf("anonymous control outcome missing from evidence: %s", findings[0].Evidence)
 			}
@@ -603,6 +613,13 @@ func TestDelegation_AcknowledgedAnonymousNoOp(t *testing.T) {
 		Execute(context.Background(), ts.URL, mtOpts(tenantPrincipals()...))
 	if err != nil || len(findings) != 1 {
 		t.Fatalf("anonymous no-op must not hide a stored B continuation: findings=%+v err=%v", findings, err)
+	}
+	f := findings[0]
+	if f.Confidence != attack.ConfirmedExploit || f.Severity != "high" {
+		t.Errorf("want high/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
+	}
+	if !strings.Contains(f.Evidence, "unauthenticated continuation: accepted; no stored message observed") {
+		t.Errorf("anonymous no-op missing from evidence: %s", f.Evidence)
 	}
 }
 
