@@ -104,6 +104,10 @@ func TestLoggingUnauth_Reachable(t *testing.T) {
 		t.Fatalf("expected 1 finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
+	if !strings.Contains(f.Title, "non-authentication error") ||
+		!strings.Contains(f.Description, "before method dispatch") {
+		t.Fatalf("error must remain distinct from a result: %+v", f)
+	}
 	if f.Confidence != attack.RiskIndicator || f.Severity != "medium" {
 		t.Errorf("expected medium/indicator, got %q/%v", f.Severity, f.Confidence)
 	}
@@ -114,8 +118,12 @@ func TestLoggingUnauth_Result(t *testing.T) {
 	defer srv.Close()
 
 	findings := runLoggingUnauth(t, srv)
-	if len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
-		t.Fatalf("expected confirmed result envelope, got %+v", findings)
+	if len(findings) != 1 || findings[0].Confidence != attack.RiskIndicator || findings[0].Severity != "medium" {
+		t.Fatalf("expected medium indicator for result envelope, got %+v", findings)
+	}
+	if !strings.Contains(findings[0].Title, "returned a result") ||
+		!strings.Contains(findings[0].Description, "invalid level") {
+		t.Fatalf("result must remain distinct from an error: %+v", findings[0])
 	}
 }
 

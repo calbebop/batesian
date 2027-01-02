@@ -26,8 +26,15 @@ info:
          The server must answer with at least one notifications/message frame,
          otherwise it does not log on this surface and the probe below could not tell
          compliance from silence. The rule then judges nothing.
-      2. Probe: the identical tools/list with NO logLevel in _meta. Any
-         notifications/message frame is the finding.
+      2. Probe: the identical tools/list with NO logLevel in _meta. A well-formed
+         notifications/message frame is a confirmed finding.
+
+    A log frame needs jsonrpc "2.0", method "notifications/message", no id, and
+    object params with an RFC 5424 level and a data member. Data may be null.
+    Malformed log frames are skipped while looking for a well-formed log frame or
+    the JSON-RPC response. If either leg has malformed log frames but no well-formed
+    one before the response, it is unreadable, not evidence of logging or a clean
+    result.
 
     Only positive evidence is reported. A silent control is incomplete. A probe
     is clean only when it returns a matching tools/list result without log frames.
@@ -51,6 +58,7 @@ info:
     break it are precisely the ones migrating off logging/setLevel.
 
   references:
+    - https://modelcontextprotocol.io/specification/2026-07-28/schema#loggingmessagenotification
     - https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/logging
     - https://modelcontextprotocol.io/specification/2026-07-28/basic/index
     - https://modelcontextprotocol.io/specification/2026-07-28/changelog

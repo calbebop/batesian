@@ -18,10 +18,11 @@ info:
       3. 3000  - the conventional dev-server port
 
     ORACLES. An anonymous legacy initialize or modern server/discover followed
-    by a nonempty read-only listing confirms an open shadow surface. Discovery
-    and the same listing succeeding with a foreign Origin raises it to high.
-    A refused or unobserved Origin comparison leaves it at medium. A known
-    dashboard page without confirmed unauthenticated listing is a low indicator.
+    by a nonempty read-only listing is an indicator. Check whether that port is
+    meant to be public. Discovery and the same listing succeeding with a foreign
+    Origin raises severity to high. A refused or unobserved Origin comparison
+    leaves it at medium. A known dashboard page without an observed anonymous
+    listing is a low indicator.
 
     Probes only discovery and read listings; tools are never invoked. Legacy
     sessions are closed with bounded best-effort DELETE requests.

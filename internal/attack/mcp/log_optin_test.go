@@ -61,7 +61,7 @@ const (
 // logOptInServer serves the 2026-07-28 wire only, so the rule's era gate is exercised
 // as well. requestLogLevel records what each tools/list carried, so a test can assert
 // the control probe really did ask.
-func logOptInServer(t *testing.T, mode logMode, sawOptIn *[]bool) *httptest.Server {
+func logOptInServer(t *testing.T, mode logMode, sawOptIn *[]bool, frames ...func(bool) string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]interface{}
@@ -155,7 +155,7 @@ func logOptInServer(t *testing.T, mode logMode, sawOptIn *[]bool) *httptest.Serv
 				flusher.Flush()
 			}
 		}
-		if emitLog {
+		if emitLog || len(frames) > 0 {
 			// A log notification ahead of the response, which is where the binding
 			// says request-scoped notifications flow.
 			note, _ := json.Marshal(map[string]interface{}{
@@ -165,6 +165,11 @@ func logOptInServer(t *testing.T, mode logMode, sawOptIn *[]bool) *httptest.Serv
 					"data": map[string]interface{}{"msg": "listing tools"},
 				},
 			})
+			if len(frames) > 0 {
+				if frame := frames[0](optedIn); frame != "" {
+					note = []byte(frame)
+				}
+			}
 			fmt.Fprintf(w, "data: %s\n\n", note)
 			if flusher != nil {
 				flusher.Flush()
@@ -435,24 +440,87 @@ func TestLogOptIn_UnreadableProbeIsNotClean(t *testing.T) {
 	}
 }
 
-func TestLogOptIn_IncompleteProbeStreamIsNotClean(t *testing.T) {
+func TestLogOptIn_StreamFrames(t *testing.T) {
+	const malformedLogFrame = `{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"log"}}`
+	const validLogFrame = `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"debug","data":"log"}}`
 	for _, tc := range []struct {
-		name string
-		mode logMode
+		name  string
+		mode  logMode
+		frame string
+		valid bool
 	}{
-		{"truncated", logProbeTruncated},
-		{"event limit", logProbeFlooded},
-		{"unrelated response", logProbeWrongID},
-		{"RPC error", logProbeRPCError},
+		{name: "truncated", mode: logProbeTruncated},
+		{name: "event limit", mode: logProbeFlooded},
+		{name: "unrelated response", mode: logProbeWrongID},
+		{name: "RPC error", mode: logProbeRPCError},
+		{name: "malformed then well-formed", frame: malformedLogFrame + "\n\ndata: " + validLogFrame, valid: true},
+		// The fixture appends a matching tools/list result after the supplied frame.
+		{name: "malformed then matching result", frame: malformedLogFrame},
+		{name: "missing level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"log"}}`},
+		{name: "unknown level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"trace","data":"log"}}`},
+		{name: "non-string level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":1,"data":"log"}}`},
+		{name: "missing data", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"debug"}}`},
+		{name: "large number data", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"debug","data":1e999}}`, valid: true},
+		{name: "null data", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"debug","data":null}}`, valid: true},
+		{name: "id present", frame: `{"jsonrpc":"2.0","id":4,"method":"notifications/message","params":{"level":"debug","data":"log"}}`},
+		{name: "null id", frame: `{"jsonrpc":"2.0","id":null,"method":"notifications/message","params":{"level":"debug","data":"log"}}`},
+		{name: "wrong jsonrpc", frame: `{"jsonrpc":"1.0","method":"notifications/message","params":{"level":"debug","data":"log"}}`},
+		{name: "missing jsonrpc", frame: `{"method":"notifications/message","params":{"level":"debug","data":"log"}}`},
+		{name: "missing params", frame: `{"jsonrpc":"2.0","method":"notifications/message"}`},
+		{name: "null params", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":null}`},
+		{name: "array params", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":[]}`},
+		{name: "malformed frame with result", frame: `{"jsonrpc":"2.0","id":4,"method":"notifications/message","params":{"data":"log"},"result":{}}`},
+		{name: "info level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"log"}}`, valid: true},
+		{name: "notice level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"notice","data":42}}`, valid: true},
+		{name: "warning level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":true}}`, valid: true},
+		{name: "error level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"error","data":[]}}`, valid: true},
+		{name: "critical level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"critical","data":{}}}`, valid: true},
+		{name: "alert level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"alert","data":false}}`, valid: true},
+		{name: "emergency level", frame: `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"emergency","data":0}}`, valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ts := logOptInServer(t, tc.mode, nil)
-			defer ts.Close()
+			legs := []bool{false}
+			if tc.frame != "" {
+				legs = []bool{true, false}
+			}
+			for _, control := range legs {
+				leg := "probe"
+				if control {
+					leg = "control"
+				}
+				t.Run(leg, func(t *testing.T) {
+					var frames []func(bool) string
+					if tc.frame != "" {
+						frames = append(frames, func(optedIn bool) string {
+							if optedIn == control {
+								return tc.frame
+							}
+							return ""
+						})
+					}
+					var sawOptIn []bool
+					ts := logOptInServer(t, tc.mode, &sawOptIn, frames...)
+					defer ts.Close()
 
-			findings, err := runLogOptIn(t, ts)
-			if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
-				!strings.Contains(err.Error(), "no readable response stream") {
-				t.Fatalf("incomplete probe stream was graded clean: findings=%+v err=%v", findings, err)
+					findings, err := runLogOptIn(t, ts)
+					if tc.valid {
+						if err != nil || len(findings) != 1 ||
+							findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "medium" {
+							t.Fatalf("valid log frame was not confirmed: findings=%+v err=%v", findings, err)
+						}
+					} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) ||
+						!strings.Contains(err.Error(), "no readable response stream") {
+						t.Fatalf("unreadable %s stream was judged: findings=%+v err=%v", leg, findings, err)
+					}
+					wantRequests := 2
+					if control && !tc.valid {
+						wantRequests = 1
+					}
+					if len(sawOptIn) != wantRequests || !sawOptIn[0] ||
+						(wantRequests == 2 && sawOptIn[1]) {
+						t.Fatalf("unexpected control/probe requests: %v", sawOptIn)
+					}
+				})
 			}
 		})
 	}

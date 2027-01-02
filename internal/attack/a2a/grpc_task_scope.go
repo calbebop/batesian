@@ -191,9 +191,9 @@ func (e *GRPCTaskAccessExecutor) checkGRPCSubscribeScope(ctx context.Context, cl
 		return nil, nil
 	}
 	return []attack.Finding{{
-		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "high", Confidence: attack.ConfirmedExploit,
-		Title: "A2A gRPC subscription exposed another tenant's task",
-		Description: fmt.Sprintf("Principal %q subscribed to principal %q's private task over gRPC after GetTask denied access.",
+		RuleID: e.rule.ID, RuleName: e.rule.Name, Severity: "high", Confidence: attack.RiskIndicator,
+		Title: "A2A gRPC subscription returned task data despite read denial",
+		Description: fmt.Sprintf("Principal %q could not read principal %q's task with GetTask, but received its task data from the first SubscribeToTask event over gRPC. Confirm whether the subscription grant is intended.",
 			reader.Name, owner.Name),
 		Evidence:    "owner subscription: exact task and private marker matched\nanonymous subscription: denied\ncross GetTask: denied\nreader subscription: exact task and private marker matched (values omitted)",
 		Remediation: e.rule.Remediation, TargetURL: target,

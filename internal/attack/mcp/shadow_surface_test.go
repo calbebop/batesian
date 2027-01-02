@@ -91,7 +91,7 @@ func runShadow(t *testing.T, target string) ([]attack.Finding, error) {
 
 // TestShadow_OpenWithOpenOriginFires: an unauthenticated MCP surface on an
 // adjacent port that also accepts a foreign-Origin handshake is the full
-// browser-reachable chain. MUST fire confirmed/high.
+// browser-reachable listing. MUST fire indicator/high pending policy review.
 func TestShadow_OpenWithOpenOriginFires(t *testing.T) {
 	main := httptest.NewServer(http.NotFoundHandler())
 	defer main.Close()
@@ -107,8 +107,11 @@ func TestShadow_OpenWithOpenOriginFires(t *testing.T) {
 		t.Fatalf("expected exactly 1 finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
-	if f.Severity != "high" || f.Confidence != attack.ConfirmedExploit {
-		t.Errorf("want high/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
+	if !strings.Contains(f.Description, "whether this port is meant to be public") {
+		t.Errorf("finding must request a public-port review: %+v", f)
+	}
+	if f.Severity != "high" || f.Confidence != attack.RiskIndicator {
+		t.Errorf("want high/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
 	}
 }
 
@@ -130,8 +133,11 @@ func TestShadow_HardenedOriginMedium(t *testing.T) {
 		t.Fatalf("expected exactly 1 finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
-	if f.Severity != "medium" || f.Confidence != attack.ConfirmedExploit {
-		t.Errorf("want medium/ConfirmedExploit, got %q/%q", f.Severity, f.Confidence)
+	if !strings.Contains(f.Description, "whether this port is meant to be public") {
+		t.Errorf("finding must request a public-port review: %+v", f)
+	}
+	if f.Severity != "medium" || f.Confidence != attack.RiskIndicator {
+		t.Errorf("want medium/RiskIndicator, got %q/%q", f.Severity, f.Confidence)
 	}
 }
 
@@ -209,6 +215,7 @@ func TestShadow_ModernOnlySurface(t *testing.T) {
 				t.Fatalf("findings=%+v err=%v", findings, err)
 			}
 			if tc.severity != "" && (findings[0].Severity != tc.severity ||
+				findings[0].Confidence != attack.RiskIndicator ||
 				!strings.Contains(findings[0].Evidence, "tools/list")) {
 				t.Fatalf("modern finding=%+v", findings[0])
 			}
@@ -457,7 +464,7 @@ func TestShadow_UnobservedOriginDoesNotClaimRefusal(t *testing.T) {
 	if !errors.Is(err, attack.ErrInconclusive) || len(findings) != 1 {
 		t.Fatalf("findings=%+v err=%v", findings, err)
 	}
-	if findings[0].Severity != "medium" ||
+	if findings[0].Severity != "medium" || findings[0].Confidence != attack.RiskIndicator ||
 		!strings.Contains(findings[0].Evidence, "inconclusive (HTTP 429)") ||
 		strings.Contains(findings[0].Evidence, "refused") ||
 		!strings.Contains(findings[0].Description, "was not assessed") {

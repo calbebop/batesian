@@ -113,9 +113,8 @@ func (e *LogOptInExecutor) Execute(ctx context.Context, target string, opts atta
 			continue
 		}
 
-		// Probe: the same request with no logLevel in _meta. Any notifications/message
-		// frame here is the violation, and no interpretation stands between the
-		// observation and the claim.
+		// Probe: the same request with no logLevel in _meta. A well-formed
+		// notifications/message frame here establishes the violation.
 		//
 		// logUnreadable is graded separately from logNone. Both used to fall through to
 		// the clean tail, so a probe that died in transport after a control which HAD
@@ -159,9 +158,10 @@ const (
 	// logNone: the stream carried no log notification. On the control probe that
 	// means the server does not log here; on the real probe it means the gate held.
 	logNone logOutcome = iota
-	// logEmitted: at least one notifications/message frame was present.
+	// logEmitted: a well-formed notifications/message frame was present.
 	logEmitted
-	// logUnreadable: the request did not produce a stream that could be read.
+	// logUnreadable: no well-formed log frame was found, and the stream was incomplete
+	// or carried a malformed log frame.
 	logUnreadable
 )
 
@@ -217,14 +217,27 @@ func (e *LogOptInExecutor) emitsLogFrame(ctx context.Context, raw *http.Client, 
 
 	// A clean probe needs its matching response; silence on an incomplete stream
 	// does not establish that the server withheld log notifications.
+	malformedLogSeen := false
 	payload, found, err := sse.FirstMatching(resp.Body, maxLogStream, func(payload []byte) bool {
-		return isLogNotification(payload) || sse.IsJSONRPCResponse(payload)
+		if hasLogMethod(payload) {
+			if isLogNotification(payload) {
+				return true
+			}
+			// A later valid log establishes emission, but a result cannot make
+			// a stream with malformed log frames clean.
+			malformedLogSeen = true
+			return false
+		}
+		return sse.IsJSONRPCResponse(payload)
 	})
 	if err != nil || !found {
 		return logUnreadable
 	}
 	if isLogNotification(payload) {
 		return logEmitted
+	}
+	if malformedLogSeen {
+		return logUnreadable
 	}
 	if body, ok := parseResponseBody(payload); ok && matchesRPCID(body, logProbeRequestID) && validRPCResult(body) {
 		if _, ok := body["result"].(map[string]interface{}); ok {
@@ -252,12 +265,8 @@ func addMeta(body map[string]interface{}, key string, value interface{}) {
 	meta[key] = value
 }
 
-// isLogNotification reports whether an SSE payload is a notifications/message frame.
-//
-// It keys on the method name, not on the presence of "level" or "logger", because
-// those are field names that appear in plenty of unrelated payloads and this rule's
-// whole claim rests on the frame being a log notification.
-func isLogNotification(payload []byte) bool {
+// hasLogMethod also recognizes malformed log frames so they can be tracked.
+func hasLogMethod(payload []byte) bool {
 	var frame struct {
 		Method string `json:"method"`
 	}
@@ -265,6 +274,38 @@ func isLogNotification(payload []byte) bool {
 		return false
 	}
 	return frame.Method == "notifications/message"
+}
+
+// isLogNotification checks the required MCP 2026-07-28 notification fields.
+// data must be present, but may contain any JSON value, including null.
+func isLogNotification(payload []byte) bool {
+	var frame map[string]json.RawMessage
+	if json.Unmarshal(payload, &frame) != nil {
+		return false
+	}
+	var version, method string
+	if json.Unmarshal(frame["jsonrpc"], &version) != nil || version != "2.0" ||
+		json.Unmarshal(frame["method"], &method) != nil || method != "notifications/message" {
+		return false
+	}
+	if _, present := frame["id"]; present {
+		return false
+	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal(frame["params"], &params) != nil {
+		return false
+	}
+	var level string
+	if json.Unmarshal(params["level"], &level) != nil {
+		return false
+	}
+	switch level {
+	case "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency":
+		_, present := params["data"]
+		return present
+	default:
+		return false
+	}
 }
 
 // advertisesLogging reports whether the server's discover result declares the logging

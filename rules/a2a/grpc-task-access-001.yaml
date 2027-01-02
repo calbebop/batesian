@@ -10,9 +10,11 @@ info:
     task. A denied cross-principal GetTask is followed by bounded ListTasks
     checks and, when streaming is advertised, SubscribeToTask. List exposure is
     an indicator unless an exact expected-denial policy declares the list private.
-    A subscription finding requires the owner's marked initial task, anonymous
-    denial, and a marked cross-principal initial task. Public tasks, unsupported
-    calls, malformed replies, and tenant-scoped interfaces remain untested.
+    An initial subscription finding is a high indicator. It requires the owner's
+    marked initial task, anonymous denial, and a marked cross-principal initial
+    task after GetTask denial. Check whether the subscription grant is intended.
+    Public tasks, unsupported calls, malformed replies, and tenant-scoped
+    interfaces remain untested.
 
   references:
     - https://a2a-protocol.org/v1.0.1/specification/#grpc-protocol-binding
