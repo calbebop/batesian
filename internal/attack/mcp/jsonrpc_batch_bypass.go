@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"strings"
 
@@ -35,18 +37,13 @@ func (e *BatchBypassExecutor) Execute(ctx context.Context, target string, opts a
 	var incomplete error
 	findings, err := probeCandidates(vars.BaseURL, func(ep string) ([]attack.Finding, bool) {
 		result, reached, probeErr := e.probeEndpoint(ctx, client, ep)
-		if reached {
-			incomplete = probeErr
-		}
+		incomplete = errors.Join(incomplete, probeErr)
 		return result, reached
 	})
-	if len(findings) != 0 || err != nil {
-		if incomplete != nil {
-			return findings, incomplete
-		}
-		return findings, err
+	if incomplete != nil {
+		return findings, incomplete
 	}
-	return nil, incomplete
+	return findings, err
 }
 
 // probeEndpoint runs the bypass check against a single candidate endpoint.
@@ -74,7 +71,7 @@ func (e *BatchBypassExecutor) probeEndpoint(ctx context.Context, client *attack.
 	}
 
 	switch {
-	case isAuthRejection(ctrl):
+	case isAuthRejection(ctrl, 1):
 		// The server gates initialize itself. Does a one-element batch slip past?
 		test, err := client.POST(ctx, ep, nil, []interface{}{initObj})
 		version := "2025-03-26"
@@ -117,6 +114,10 @@ func (e *BatchBypassExecutor) probeEndpoint(ctx context.Context, client *attack.
 		findings, err := e.probeMethodGate(ctx, client, session)
 		return findings, true, err
 
+	case hasAuthError(ctrl.Body):
+		return nil, false, fmt.Errorf("%w: initialize auth control at %s was not judged",
+			attack.ErrInconclusive, attack.RedactURL(ep))
+
 	default:
 		return nil, false, nil // not an MCP endpoint
 	}
@@ -153,7 +154,7 @@ func (e *BatchBypassExecutor) probeMethodGate(ctx context.Context, client *attac
 		}
 		// Only a gated method is a bypass target: if the single request already
 		// succeeds, there is no auth boundary to bypass.
-		if !isAuthRejection(ctrl) {
+		if !isAuthRejection(ctrl, 2) {
 			continue
 		}
 		test, err := client.POST(ctx, session.Endpoint, session.header(), []interface{}{obj})
@@ -187,7 +188,13 @@ func ambiguousMCPSingleResponse(resp *attack.Response, requestID int) bool {
 		resp.StatusCode >= 500 || resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return true
 	}
-	if !resp.IsSuccess() || isAuthRejection(resp) {
+	if isAuthRejection(resp, requestID) {
+		return false
+	}
+	if hasAuthError(resp.Body) {
+		return true // an auth error for another request, or alongside a result
+	}
+	if !resp.IsSuccess() {
 		return false
 	}
 	var response struct {
@@ -227,7 +234,7 @@ func ambiguousMCPBatchResponse(resp *attack.Response, requestID int) bool {
 }
 
 func mcpBatchRejectedError(rawID, rawError json.RawMessage, requestID int) bool {
-	if string(rawID) != "null" {
+	if len(rawID) != 0 && string(rawID) != "null" {
 		var id int
 		if json.Unmarshal(rawID, &id) != nil || id != requestID {
 			return false
@@ -263,20 +270,44 @@ func (e *BatchBypassExecutor) finding(ep, method, detail string) []attack.Findin
 
 // isAuthRejection reports whether a response is an authentication/authorization
 // rejection: an HTTP 401/403, or a JSON-RPC error carrying auth semantics (some
-// servers answer 200 with an error envelope). A non-auth rejection (parse error,
-// invalid request) is deliberately not counted, so the rule never attributes an
-// unrelated failure to an auth bypass.
-func isAuthRejection(resp *attack.Response) bool {
+// servers answer 200 with an error envelope). The error must carry the request ID.
+// A null or missing ID also counts, since a gate can reject before reading the
+// request. Some servers send "result": null next to the error. A non-auth
+// rejection (parse error, invalid request) is deliberately not counted, so the
+// rule never attributes an unrelated failure to an auth bypass.
+func isAuthRejection(resp *attack.Response, requestID int) bool {
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return true
 	}
+	if !hasAuthError(resp.Body) {
+		return false
+	}
+	body, ok := parseResponseBody(resp.Body)
+	if !ok || body["result"] != nil {
+		return false
+	}
+	if body["id"] == nil {
+		return true
+	}
+	id, ok := body["id"].(json.Number)
+	if !ok {
+		return false
+	}
+	// Compare exact numeric values without rounding or coercing string IDs.
+	value, ok := new(big.Rat).SetString(id.String())
+	return ok && value.Cmp(big.NewRat(int64(requestID), 1)) == 0
+}
+
+// hasAuthError reports whether a body carries an error with auth wording,
+// whichever request it answers.
+func hasAuthError(body []byte) bool {
 	var obj struct {
 		Error *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(resp.Body, &obj); err != nil || obj.Error == nil {
+	if err := json.Unmarshal(body, &obj); err != nil || obj.Error == nil {
 		return false
 	}
 	// authFlavoredError is this package's shared predicate. The inline list here

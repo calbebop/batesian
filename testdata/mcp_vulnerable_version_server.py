@@ -9,7 +9,7 @@ Postures:
   intermediate         - mcp-git 2026.11.11; fires.
   recent               - mcp-git 2026.11.18; fires for November 27 advisories.
   prior_fix            - mcp-git 2026.11.27; fires for the December advisory.
-  patched              - mcp-git 2026.12.18; silent.
+  patched              - mcp-git 2027.1.1; silent.
   unknown              - unrelated identity; silent.
 
 The server serves nothing beyond initialize - this rule reads identity only,
@@ -41,7 +41,7 @@ SERVER_INFO = {
     "intermediate": {"name": "mcp-git", "version": "2026.11.11"},
     "recent": {"name": "mcp-git", "version": "2026.11.18"},
     "prior_fix": {"name": "mcp-git", "version": "2026.11.27"},
-    "patched": {"name": "mcp-git", "version": "2026.12.18"},
+    "patched": {"name": "mcp-git", "version": "2027.1.1"},
     "unknown": {"name": "acme-custom-mcp", "version": "1.0.0"},
 }
 

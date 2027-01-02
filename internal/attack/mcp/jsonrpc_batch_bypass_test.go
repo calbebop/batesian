@@ -178,14 +178,191 @@ func TestBatchBypass_MethodGate(t *testing.T) {
 	}
 }
 
-func TestBatchBypass_RetainsFindingAfterIncompleteMethod(t *testing.T) {
-	srv := batchServer("bypass-after-incomplete")
-	defer srv.Close()
+func TestBatchBypass_ControlAuthCorrelation(t *testing.T) {
+	base := batchServer("open")
+	defer base.Close()
 
-	findings, err := mcpattack.NewBatchBypassExecutor(attack.RuleContext{ID: "mcp-jsonrpc-batch-bypass-001"}).
-		Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5})
-	if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), "tools/list") {
-		t.Fatalf("resource finding must survive incomplete tool control: findings=%+v err=%v", findings, err)
+	for _, gate := range []struct{ method, id, result string }{
+		{"initialize", "1", `{"protocolVersion":"2025-03-26","serverInfo":{"name":"fixture","version":"1"},"capabilities":{"tools":{}}}`},
+		{"tools/list", "2", `{"tools":[]}`},
+	} {
+		for _, tc := range []struct {
+			name         string
+			status       int
+			body         string
+			inconclusive bool
+		}{
+			{"matching-id", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"decimal-id", http.StatusOK, `{"jsonrpc":"2.0","id":$id.0,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"exponent-id", http.StatusBadRequest, `{"jsonrpc":"2.0","id":$id.0E0,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"scaled-id", http.StatusOK, `{"jsonrpc":"2.0","id":$id0e-1,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"nearby-id", http.StatusOK, `{"jsonrpc":"2.0","id":$id.0000000000000000001,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"string-id", http.StatusOK, `{"jsonrpc":"2.0","id":"$id","error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"placeholder-id", http.StatusBadRequest, `{"jsonrpc":"2.0","id":"server-error","error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"null-id", http.StatusOK, `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"missing-id-200", http.StatusOK, `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"missing-id-400", http.StatusBadRequest, `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"null-result", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"result":null,"error":{"code":-32000,"message":"Unauthorized"}}`, false},
+			{"empty-object-result", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"result":{},"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"empty-string-result", http.StatusBadRequest, `{"jsonrpc":"2.0","id":$id,"result":"","error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"missing-code", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"error":{"message":"Unauthorized"}}`, false},
+			{"non-null-result-200", http.StatusOK, `{"jsonrpc":"2.0","id":$id,"result":$result,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"non-null-result-400", http.StatusBadRequest, `{"jsonrpc":"2.0","id":$id,"result":$result,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"unrelated-id-200", http.StatusOK, `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"unrelated-id-400", http.StatusBadRequest, `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+			{"http-401-unrelated-body", http.StatusUnauthorized, `unrelated body`, false},
+			{"http-401-empty-body", http.StatusUnauthorized, "", false},
+		} {
+			t.Run(gate.method+"/"+tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					var req struct {
+						Method string `json:"method"`
+					}
+					if json.Unmarshal(raw, &req) == nil && req.Method == gate.method {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, strings.NewReplacer("$id", gate.id, "$result", gate.result).Replace(tc.body))
+						return
+					}
+					// Keep valid batch results and the rest of the MCP handshake.
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					base.Config.Handler.ServeHTTP(w, r)
+				}))
+				defer srv.Close()
+
+				exec := mcpattack.NewBatchBypassExecutor(attack.RuleContext{ID: "mcp-jsonrpc-batch-bypass-001"})
+				findings, err := exec.Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5})
+				if tc.inconclusive {
+					if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+						t.Fatalf("ambiguous control: findings=%+v, err=%v", findings, err)
+					}
+					if !strings.Contains(err.Error(), gate.method) {
+						t.Fatalf("expected incomplete %s control, got %v", gate.method, err)
+					}
+					return
+				}
+				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+					t.Fatalf("expected confirmed bypass: findings=%+v, err=%v", findings, err)
+				}
+			})
+		}
+	}
+}
+
+func TestBatchBypass_UnjudgedInitializeCandidate(t *testing.T) {
+	for _, mode := range []string{"secure", "not-mcp", "bypass-init", "bypass-method"} {
+		t.Run(mode, func(t *testing.T) {
+			base := batchServer(mode)
+			defer base.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req struct {
+					Method string `json:"method"`
+				}
+				if r.URL.Path == "/mcp" && json.Unmarshal(raw, &req) == nil && req.Method == "initialize" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`)
+					return
+				}
+				if mode == "secure" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				base.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			exec := mcpattack.NewBatchBypassExecutor(attack.RuleContext{ID: "mcp-jsonrpc-batch-bypass-001"})
+			findings, err := exec.Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5})
+			if !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), srv.URL+"/mcp") {
+				t.Fatalf("unjudged /mcp control must survive later candidates: findings=%+v, err=%v", findings, err)
+			}
+			if mode == "secure" || mode == "not-mcp" {
+				if len(findings) != 0 {
+					t.Fatalf("unfinished control must not produce a finding: %+v", findings)
+				}
+				return
+			}
+			if len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" || findings[0].TargetURL != srv.URL+"/" {
+				t.Fatalf("expected confirmed bypass at the later candidate: findings=%+v, err=%v", findings, err)
+			}
+		})
+	}
+}
+
+func TestBatchBypass_MissingIDRejectionIsClean(t *testing.T) {
+	base := batchServer("open")
+	defer base.Close()
+	for _, method := range []string{"initialize", "tools/list"} {
+		for _, tc := range []struct {
+			name   string
+			status int
+			array  bool
+		}{
+			{"object-200", http.StatusOK, false},
+			{"array-200", http.StatusOK, true},
+			{"object-400", http.StatusBadRequest, false},
+			{"array-400", http.StatusBadRequest, true},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					if strings.Contains(string(raw), `"`+method+`"`) {
+						body := `{"jsonrpc":"2.0","error":{"code":-32000,"message":"Unauthorized"}}`
+						if tc.array && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+							body = "[" + body + "]"
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, body)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+					base.Config.Handler.ServeHTTP(w, r)
+				}))
+				defer srv.Close()
+				if findings := runBatchBypass(t, srv); len(findings) != 0 {
+					t.Fatalf("both requests rejected: %+v", findings)
+				}
+			})
+		}
+	}
+}
+
+func TestBatchBypass_RetainsFindingAfterIncompleteMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		authBody string
+	}{
+		{"unavailable", ""},
+		{"uncorrelated-auth", `{"jsonrpc":"2.0","id":999,"error":{"code":-32000,"message":"Unauthorized"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := batchServer("bypass-after-incomplete")
+			defer base.Close()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				if tc.authBody != "" && strings.Contains(string(raw), `"tools/list"`) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, tc.authBody)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				base.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			findings, err := mcpattack.NewBatchBypassExecutor(attack.RuleContext{ID: "mcp-jsonrpc-batch-bypass-001"}).
+				Execute(context.Background(), srv.URL, attack.Options{TimeoutSeconds: 5})
+			if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), "tools/list") {
+				t.Fatalf("resource finding must survive incomplete tool control: findings=%+v err=%v", findings, err)
+			}
+			if findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" {
+				t.Fatalf("expected confirmed resource bypass: %+v", findings)
+			}
+		})
 	}
 }
 
