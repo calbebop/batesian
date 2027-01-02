@@ -50,6 +50,12 @@ func sessionVerdictServer(t *testing.T, mode string) *httptest.Server {
 				case "rpc-auth-init":
 					rpcError(-32001, "Permission denied")
 					return
+				case "auth-outage-init", "auth-outage-init-400":
+					if mode == "auth-outage-init-400" {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					rpcError(-32000, "Authorization service unavailable")
+					return
 				case "expired-session", "expired-session-404":
 					w.WriteHeader(http.StatusUnauthorized)
 					return
@@ -97,6 +103,8 @@ func TestSessionAsCredential_AuthControlRequiresAuthRefusal(t *testing.T) {
 		mode, reason string
 	}{
 		{"ambiguous-init", "anonymous initialize control"},
+		{"auth-outage-init", "anonymous initialize control"},
+		{"auth-outage-init-400", "anonymous initialize control"},
 		{"ambiguous-anon-list", "anonymous-session control"},
 		{"expired-session", "credential-stripped call"},
 		{"expired-session-404", "credential-stripped call"},

@@ -34,14 +34,18 @@ info:
 
     A call counts as accepted only when its matching result carries a tools
     array. An empty array is valid. A null result or {} leaves the check incomplete.
-    HTTP 404 or an explicit session error rejects a session. A JSON-RPC session
+    HTTP 404 or an explicit session error rejects a session. HTTP 404 takes
+    precedence over -32603 on the first follow-up and never-initialized control.
+    A JSON-RPC session
     refusal must match the request ID or have a null, missing, or exact
     "server-error" ID. Other mismatched IDs do not count. Initialize and the
     never-initialized control also accept a plain text session refusal of at most
     512 bytes on 4xx. This includes HTTP 400 "No valid session ID provided" at
     initialize. HTTP 408, HTTP 429, HTTP 5xx, and JSON-RPC errors with code -32603
-    do not establish a session refusal. "Server not initialized" counts on 4xx.
-    Unrelated backend errors do not count.
+    alone do not establish a session refusal. "Server not initialized" counts on 4xx.
+    Backend failures do not count as refusals, whatever the JSON-RPC code.
+    This includes unavailable, unreachable, or timed-out authorization services.
+    HTTP 401 and 403 still count where auth refusals are accepted.
 
     If initialize echoed the chosen ID and the follow-up worked, an unfinished
     never-initialized control yields a medium risk indicator and inconclusive.

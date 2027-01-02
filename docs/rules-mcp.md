@@ -918,13 +918,16 @@ An empty array is valid. A null result or `{}` leaves the check incomplete.
 HTTP 401 or 403 rejects the seeded initialize. On the first follow-up, either
 status alone leaves session acceptance unknown. Once that follow-up succeeds,
 401 or 403 rejects the never-initialized control with the same credential.
-HTTP 404 also rejects a session. A JSON-RPC session refusal must match the
+HTTP 404 also rejects a session. It takes precedence over -32603 on the first
+follow-up and never-initialized control. A JSON-RPC session refusal must match the
 request ID or have a null, missing, or exact `server-error` ID. Other mismatched
 IDs do not count. Initialize and the never-initialized control also accept a
 plain text session refusal of at most 512 bytes on 4xx. This includes HTTP 400
 "No valid session ID provided" at initialize. HTTP 408, HTTP 429, HTTP 5xx,
-and JSON-RPC errors with code -32603 do not establish a session refusal.
-"Server not initialized" counts on 4xx. Unrelated backend errors do not count.
+and JSON-RPC errors with code -32603 alone do not establish a session refusal.
+"Server not initialized" counts on 4xx. Backend failures do not count as refusals,
+whatever the JSON-RPC code. This includes unavailable, unreachable, or timed-out
+authorization services. HTTP 401 and 403 still count where auth refusals are accepted.
 HTTP auth refusals and matching JSON-RPC auth errors other than -32603 complete
 a cross-principal denial. An unfinished borrow leaves the base fixation finding
 confirmed, but returns inconclusive for the borrow.
@@ -1213,7 +1216,8 @@ sessions when the comparison ends.
    servers leave `initialize` ungated and authorize what follows. If the anonymous
    handshake is accepted but issues no session, the rule stops, since a refusal
    below could then be about the missing session rather than the missing credential.
-   A generic JSON-RPC error does not establish an authorization gate.
+   A matching -32603 auth refusal, such as "Unauthorized", counts here.
+   Other -32603 errors leave this control uncertain.
 4. Control: `tools/list` with **no session and no credential**. A server that
    answers it is open on this surface, so a later success cannot be attributed to
    the session id.
@@ -1238,7 +1242,10 @@ comparison uncertain.
 The no-session control accepts a bare HTTP 400 or an explicit missing-session
 refusal. This includes "Missing Mcp-Session-Id header", "Session ID required",
 and the Go SDK's "is invalid during session initialization". Both session
-controls accept HTTP 401, 403, and 404. Matching auth errors also count.
+controls accept HTTP 401, 403, and 404. Matching auth refusals also count.
+Auth backend failures do not count as refusals, whatever the JSON-RPC code.
+This includes unavailable, unreachable, or timed-out authorization services.
+HTTP 401 and 403 still refuse access; HTTP 404 also refuses both session controls.
 JSON-RPC session refusals may have a null, missing, or exact "server-error" ID.
 Both controls accept a short plain text session refusal on 4xx.
 "Server not initialized" counts on 4xx.

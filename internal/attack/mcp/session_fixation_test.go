@@ -580,8 +580,19 @@ func TestSessionFixation_ClosesPublishedSessionAfterChaining(t *testing.T) {
 
 func TestSessionFixation_IncompleteControlNeedsEcho(t *testing.T) {
 	for _, mode := range []string{"fixable", "sessionless"} {
-		for _, status := range []int{200, 429, 503, -32603} {
-			t.Run(fmt.Sprintf("%s/%d", mode, status), func(t *testing.T) {
+		for _, tc := range []struct {
+			status  int
+			message string
+		}{
+			{200, ""},
+			{429, ""},
+			{503, ""},
+			{-32603, ""},
+			{200, "Authorization service unavailable"},
+			{400, "Authorization service unavailable"},
+		} {
+			status := tc.status
+			t.Run(fmt.Sprintf("%s/%d/%s", mode, status, tc.message), func(t *testing.T) {
 				base := fixationServer(t, mode)
 				defer base.Close()
 				chosen := ""
@@ -592,6 +603,10 @@ func TestSessionFixation_IncompleteControlNeedsEcho(t *testing.T) {
 					}
 					if req["method"] != "tools/list" || sid == chosen {
 						return false
+					}
+					if tc.message != "" {
+						writeSessionError(w, status, -32000, req["id"], tc.message)
+						return true
 					}
 					if status == -32603 {
 						writeSessionError(w, http.StatusOK, -32603, req["id"], "tool registry not initialized")
@@ -636,12 +651,17 @@ func TestSessionFixation_SessionRefusalResponses(t *testing.T) {
 			{"typescript-header", 400, -32000, nil, "Bad Request: Mcp-Session-Id header is required", true},
 			{"other-id", 400, -32600, "other-error", "Bad Request: Missing session ID", false},
 			{"matching", 400, -32000, "match", "Unknown session", true},
+			{"session-timed-out", 200, -32000, "match", "Session not found or timed out", true},
+			{"invalid-session-timed-out", 400, -32000, "match", "Invalid session: session timed out", true},
+			{"session-timed-out-internal", 200, -32603, "match", "Invalid session: session timed out", false},
 			{"null-id", 400, -32000, nil, "Unknown session", true},
 			{"missing-id", 400, -32000, "omit", "Unknown session", true},
 			{"null-id-200", 200, -32000, nil, "Session is not initialized", true},
 			{"wrong-id", 400, -32000, 99, "Unknown session", false},
 			{"wrong-id-200", 200, -32000, 99, "Unknown session", false},
 			{"internal-error", 200, -32603, "match", "Session not initialized", false},
+			{"not-found-internal", 404, -32603, "match", "Internal error", true},
+			{"not-found-auth-outage", 404, -32603, "match", "Authorization service unavailable", true},
 			{"backend-error", 400, -32000, "match", "tool registry not initialized", false},
 			{"timeout", 408, -32000, "match", "Unknown session", false},
 			{"rate-limit", 429, -32000, "match", "Unknown session", false},
@@ -704,16 +724,23 @@ func TestSessionFixation_SessionRefusalResponses(t *testing.T) {
 }
 
 func TestSessionFixation_InternalCrossPrincipalIsInconclusive(t *testing.T) {
-	for _, message := range []string{"Authorization service unavailable", "Permission denied"} {
+	for _, tc := range []struct {
+		code    int
+		message string
+	}{
+		{-32603, "Authorization service unavailable"},
+		{-32603, "Permission denied"},
+		{-32000, "Authorization service unavailable"},
+	} {
 		for _, status := range []int{400, 200, 401, 403, 404} {
-			t.Run(fmt.Sprintf("%d/%s", status, message), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d/%d/%s", status, tc.code, tc.message), func(t *testing.T) {
 				base := fixationServer(t, "fixable")
 				defer base.Close()
 				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
 					if req["method"] != "tools/list" || r.Header.Get("Authorization") != "Bearer victim-token" {
 						return false
 					}
-					writeSessionError(w, status, -32603, req["id"], message)
+					writeSessionError(w, status, tc.code, req["id"], tc.message)
 					return true
 				})
 				defer srv.Close()
@@ -721,7 +748,7 @@ func TestSessionFixation_InternalCrossPrincipalIsInconclusive(t *testing.T) {
 				opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
 				findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).Execute(context.Background(), srv.URL, opts)
 				outcome := "unobserved"
-				if status == 401 || status == 403 {
+				if status == 401 || status == 403 || status == 404 && tc.code != -32603 {
 					outcome = "refused"
 					if err != nil {
 						t.Fatalf("HTTP auth denial must complete the borrow check: %v", err)

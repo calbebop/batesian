@@ -190,7 +190,7 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 					result(nil)
 				case "empty-result":
 					result(map[string]interface{}{})
-				case "429", "503", "internal-error", "temporary-error", "auth-error":
+				case "429", "503", "internal-error", "temporary-error", "auth-error", "auth-internal-error", "auth-outage", "auth-outage-400":
 					code := -32000
 					message := "temporary-control-failure-private"
 					switch shape {
@@ -202,6 +202,14 @@ func sessionCredServer(t *testing.T, mode string, stats ...*sessionCredStats) *h
 						code = -32603
 					case "auth-error":
 						message = "Unauthorized"
+					case "auth-internal-error":
+						code = -32603
+						message = "Unauthorized"
+					case "auth-outage", "auth-outage-400":
+						message = "Authorization service unavailable"
+						if shape == "auth-outage-400" {
+							w.WriteHeader(http.StatusBadRequest)
+						}
 					}
 					_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id,
 						"error": map[string]interface{}{"code": code, "message": message}})
@@ -293,6 +301,11 @@ func TestSessionAsCredential_ResultShape(t *testing.T) {
 		{"session-authenticates:neverissued-auth-error", ""},
 		{"open-init-session-auth:anonymous-null", "anonymous-session control"},
 		{"open-init-session-auth:anonymous-empty-result", "anonymous-session control"},
+		{"open-init-session-auth:anonymous-auth-error", ""},
+		{"open-init-session-auth:anonymous-auth-internal-error", ""},
+		{"open-init-session-auth:anonymous-internal-error", "anonymous-session control"},
+		{"open-init-session-auth:anonymous-auth-outage", "anonymous-session control"},
+		{"open-init-session-auth:anonymous-auth-outage-400", "anonymous-session control"},
 		{"session-authenticates:nosession-null", "no-session no-credential control"},
 		{"session-authenticates:nosession-empty-result", "no-session no-credential control"},
 		{"session-authenticates:neverissued-null", "never-issued session-id control"},
@@ -790,6 +803,22 @@ func TestSessionRules_SDKRefusalControls(t *testing.T) {
 		{"typescript-header", 400, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Mcp-Session-Id header is required"}}`, true},
 		{"other-id", 400, "application/json", `{"jsonrpc":"2.0","id":"other-error","error":{"code":-32600,"message":"Bad Request: Missing session ID"}}`, false},
 		{"backend-error", 400, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"tool registry not initialized"}}`, false},
+		{"auth-outage-200", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization service unavailable"}}`, false},
+		{"auth-outage-400", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization service unavailable"}}`, false},
+		{"session-timed-out", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Session not found or timed out"}}`, true},
+		{"invalid-session-timed-out", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Invalid session: session timed out"}}`, true},
+		{"auth-error-service-token", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication error: this service requires a token"}}`, true},
+		{"auth-failed-system-token", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization failed: system access requires a token"}}`, true},
+		{"auth-system-failed", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization system failed"}}`, false},
+		{"auth-service-error", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication service error"}}`, false},
+		{"auth-provider-failure", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"auth provider failure"}}`, false},
+		{"unauthorized", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Unauthorized"}}`, true},
+		{"authentication-required", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}`, true},
+		{"not-authorized", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Not authorized"}}`, true},
+		{"forbidden", 400, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Forbidden"}}`, true},
+		{"invalid-token", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Invalid token"}}`, true},
+		{"authentication-failed", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication failed"}}`, true},
+		{"token-expired", 200, "application/json", `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Token expired"}}`, true},
 		{"uninitialized-200", 200, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad Request: Server not initialized"}}`, false},
 		{"uninitialized-internal", 400, "application/json", `{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Bad Request: Server not initialized"}}`, false},
 		{"plain-422", 422, "text/plain", "Bad Request: No valid session ID provided\n", true},
@@ -1071,6 +1100,11 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 
 func TestSessionAsCredential_InternalReplayIsInconclusive(t *testing.T) {
 	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization service unavailable"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication backend timed out"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization backend could not be reached"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Authentication backend temporarily unavailable"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authorization system failed"}}`,
 		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Authorization service unavailable"}}`,
 		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Permission denied"}}`,
 	} {

@@ -133,7 +133,7 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 					"the anonymous initialized notification at %s did not complete", ep)
 				return nil, false
 			}
-			v, _ := e.toolsList(ctx, client, ep, anonSession, nil, listAuthOnly)
+			v, _ := e.toolsList(ctx, client, ep, anonSession, nil, listAnonymousAuth)
 			switch v {
 			case accessGranted:
 				// Anonymous list access does not prove session-based authentication.
@@ -150,7 +150,7 @@ func (e *SessionAsCredentialExecutor) Execute(ctx context.Context, target string
 			// control below: both ids were minted by this server, and the only
 			// difference between them is the credential presented when they were
 			// opened.
-		} else if classifyAuthAccess(anonResp, nil, 1) != accessRefused {
+		} else if sessionBackendFailure(anonResp) || classifyAuthAccess(anonResp, nil, 1) != accessRefused {
 			unfinished(
 				"the anonymous initialize control at %s returned neither a matching result nor an authorization refusal, so whether this server enforces authorization could not be established", ep)
 			return nil, false
@@ -291,6 +291,7 @@ type listVerdictMode int
 const (
 	listSessionOrAuth listVerdictMode = iota
 	listAuthOnly
+	listAnonymousAuth
 )
 
 // toolsList checks for a tool listing or an explicit auth refusal. The no-session
@@ -314,11 +315,15 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 		return accessUndetermined, nil
 	}
 	body, _ := parseResponseBody(resp.Body)
-	if mode == listAuthOnly {
+	if mode == listAuthOnly || mode == listAnonymousAuth {
+		// Anonymous handler refusals may use the SDK's internal-error code.
+		if mode == listAnonymousAuth && sessionAuthRefusal(resp) {
+			return accessRefused, nil
+		}
 		if sessionInternalFailure(resp) {
 			return accessUndetermined, nil
 		}
-		if sessionAuthRefusal(resp, 2) {
+		if sessionAuthRefusal(resp) {
 			return accessRefused, nil
 		}
 		return requireToolListing(classifyAuthAccess(resp, nil, 2), resp), body
@@ -328,7 +333,10 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 		resp.StatusCode == http.StatusNotFound {
 		return accessRefused, nil
 	}
-	if sessionAuthRefusal(resp, 2) || sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
+	if sessionBackendFailure(resp) {
+		return accessUndetermined, nil
+	}
+	if sessionAuthRefusal(resp) || sessionRefusalResponse(resp, 2) || sessionPlainTextRefusal(resp) {
 		return accessRefused, nil
 	}
 	// A matching session refusal on 4xx also takes precedence over an internal error.
