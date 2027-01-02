@@ -1009,19 +1009,36 @@ unfinished listing is not graded as clean.
 
 The legacy Streamable HTTP transport allows SSE resumption with `Last-Event-ID`
 and forbids replay from another stream. The rule opens two distinct server-minted
-sessions and reads both of their SSE streams at the same time. When a stream
-supplies a checkpoint and a later session-labeled event, the other session
-attempts to resume from that checkpoint. A **confirmed** finding requires the
-later event's ID and data to match on the receiving stream. Events that the
-receiving session already got on its own stream are broadcasts and don't count.
-If only broadcasts are left, or the receiving stream fails, the result is
-inconclusive. A negative result requires the
-receiving session's own stream to work; an unavailable stream or timed-out
-resume is **not tested**. A finding in one direction survives an incomplete
-check in the other.
+sessions and reads their SSE streams in sequence. It captures A's events before
+creating B. For each source checkpoint and later session-labeled event, it first
+reads a fresh receiving stream without `Last-Event-ID`. It then attempts to
+resume as that receiver from the source checkpoint, even if the control failed.
+
+A **high confirmed** finding requires the later event's ID and data to match,
+with both the receiver's initial and fresh streams completing without the
+matching data. A 2xx SSE control completes when it closes after sending events
+or stays readable for the full three-second collection window. A quiet stream
+also completes after the full window. An empty stream that closes early does
+not. Parent cancellation, a timeout before headers, a broken read, or a byte or
+event limit leaves the control unfinished.
+
+A match with an incomplete or refused control, or with data also on the
+receiver's own streams, is a **medium risk indicator**
+with `ErrInconclusive`. A broadcast sent only while the receiver was disconnected
+cannot be distinguished from private replay by these sequential samples.
+
+A replay match followed by the end of our collection window is complete.
+A match survives a later read error, while the unfinished read remains
+inconclusive. A resume without a match remains inconclusive when the window ends.
+Resume responses of 404 or 409 are also inconclusive: the receiving session may
+have expired or its stream may still be busy. A negative result
+requires completed receiving controls and a completed or explicitly refused
+resume. An unfinished check without a match returns `ErrInconclusive` without a
+finding. Each direction retains its own confidence if the other is incomplete.
 
 Configured principal tokens and identity headers are sent on initialization and
-stream requests. The rule attempts a bounded DELETE for server-issued sessions,
+stream requests. Findings omit raw event data, session and event IDs, and URL
+credentials. The rule attempts a bounded DELETE for server-issued sessions,
 including incomplete handshakes. The 2026-07-28 revision removed this
 resumability mechanism.
 

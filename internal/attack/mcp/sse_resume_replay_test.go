@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/calbebop/batesian/internal/attack"
 	mcpattack "github.com/calbebop/batesian/internal/attack/mcp"
@@ -37,21 +38,42 @@ func resumeServer(t *testing.T, mode string) *httptest.Server {
 
 func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httptest.Server {
 	t.Helper()
+	keepOpen := strings.HasPrefix(mode, "open-")
+	mode = strings.TrimPrefix(mode, "open-")
 	var mu sync.Mutex
 	var sessionCounter, eventCounter int
 	var log []sseLogEntry
 	sessionOwners := map[string]string{}
 	var broadcastSID string
 	switch mode {
-	case "broadcast-a", "broadcast-different-ids", "broadcast-mixed", "broadcast-concurrent":
+	case "broadcast-a", "broadcast-different-ids", "broadcast-mixed", "broadcast-concurrent", "broadcast-before-receiver", "broadcast-gap":
 		broadcastSID = "sess-1"
-	case "broadcast-b":
+	case "broadcast-b", "broadcast-late", "broadcast-ignores-checkpoint":
 		broadcastSID = "sess-2"
 	}
 	bothStreams := make(chan struct{})
 	var ordinaryStreams int
+	ordinaryBySession := map[string]int{}
+	streamSlot := make(chan struct{}, 1)
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mode == "single-worker" || mode == "broadcast-on-connect" || mode == "single-stream" && r.Method == http.MethodGet {
+			select {
+			case streamSlot <- struct{}{}:
+				defer func() { <-streamSlot }()
+			default:
+				if mode == "single-stream" {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				select {
+				case streamSlot <- struct{}{}:
+					defer func() { <-streamSlot }()
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
 		if mode == "header-auth" {
 			who := r.Header.Get("X-Tenant")
 			if (who != "A" && who != "B") || r.Header.Get("Authorization") != "" {
@@ -149,11 +171,49 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 		}
 		sid := r.Header.Get("Mcp-Session-Id")
 		leid := r.Header.Get("Last-Event-ID")
+		mu.Lock()
+		latestSession := fmt.Sprintf("sess-%d", sessionCounter)
+		if leid == "" {
+			ordinaryBySession[sid]++
+		}
+		ordinaryCount := ordinaryBySession[sid]
+		mu.Unlock()
+		if mode == "single-session" && sid != latestSession {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if mode == "b-get-denied" && sid == "sess-2" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		if leid == "" {
+			if mode == "quiet-controls" && ordinaryCount > 1 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			if mode == "b-initial-error-cross-vuln" && sid == "sess-2" && ordinaryCount == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			if sid == "sess-2" && ordinaryCount > 1 {
+				switch mode {
+				case "control-error":
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				case "control-empty":
+					w.Header().Set("Content-Type", "text/event-stream")
+					return
+				case "control-timeout":
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				case "control-broken":
+					w.Header().Set("Content-Length", "100000")
+				}
+			}
 			if mode == "broadcast-concurrent" {
 				mu.Lock()
 				ordinaryStreams++
@@ -165,13 +225,20 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 				select {
 				case <-bothStreams:
 				case <-r.Context().Done():
-					t.Error("ordinary stream canceled before both streams connected")
+					// No broadcast was observed; this is an incomplete source sample.
 					return
 				}
 			}
 			if (mode == "a-empty-stream" && sid == "sess-1") ||
-				(mode == "b-empty-stream" && sid == "sess-2") {
+				(mode == "b-empty-stream" && sid == "sess-2") ||
+				((mode == "broadcast-late" || mode == "broadcast-ignores-checkpoint") && sid == "sess-1" && ordinaryCount == 1) ||
+				(mode == "broadcast-before-receiver" && sid == "sess-2" && ordinaryCount == 1) ||
+				(mode == "broadcast-gap" && sid == "sess-2") {
 				w.Header().Set("Content-Type", "text/event-stream")
+				if keepOpen {
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				}
 				return
 			}
 			if mode == "b-own-denied-cross-vuln" && sid == "sess-2" {
@@ -180,6 +247,15 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 			}
 			if sid == "sess-2" {
 				switch mode {
+				case "b-own-bad-request-cross-vuln":
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				case "b-own-rate-limit-cross-vuln":
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				case "b-own-timeout-cross-vuln":
+					<-r.Context().Done()
+					return
 				case "b-own-error-cross-vuln":
 					w.WriteHeader(http.StatusBadGateway)
 					return
@@ -210,6 +286,12 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 				return
 			}
 			switch mode {
+			case "resume-conflict":
+				w.WriteHeader(http.StatusConflict)
+				return
+			case "resume-expired":
+				w.WriteHeader(http.StatusNotFound)
+				return
 			case "resume-broken":
 				w.Header().Set("Content-Length", "100000")
 			case "resume-error":
@@ -235,6 +317,10 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
+		if keepOpen {
+			flusher.Flush()
+			defer func() { <-r.Context().Done() }()
+		}
 		writeEvent := func(eid, data string) {
 			fmt.Fprintf(w, "id: %s\ndata: %s\n\n", eid, data)
 			if flusher != nil {
@@ -248,6 +334,9 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 			// mint opaque ids; the spec does not guarantee numeric ones.
 			mu.Lock()
 			var fresh []sseLogEntry
+			if mode == "live-backlog" || mode == "live-backlog-first" && ordinaryCount == 1 {
+				fresh = append(fresh, log...)
+			}
 			count := 2
 			if mode == "broadcast-mixed" {
 				count++ // Keep a session-only marker after the broadcast marker.
@@ -256,6 +345,11 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 				eventCounter++
 				eid := fmt.Sprintf("evt-%s-%d", sid, eventCounter)
 				data := fmt.Sprintf(`{"sid":%q,"secret":"S-%s-%d"}`, sid, sid, eventCounter)
+				if mode == "broadcast-on-connect" {
+					// Serialized requests leave no other live subscriber for these
+					// global notifications. A fresh control gets only new notices.
+					data = fmt.Sprintf(`{"sessionId":%q,"event":"stream_opened","sequence":%d}`, sid, eventCounter)
+				}
 				if broadcastSID != "" && i < 2 {
 					data = fmt.Sprintf(`{"sid":%q,"broadcast":%d}`, broadcastSID, i)
 					if mode != "broadcast-different-ids" {
@@ -279,6 +373,26 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 			for _, ev := range fresh {
 				writeEvent(ev.eid, ev.data)
 			}
+			if sid == "sess-2" && ordinaryCount > 1 {
+				switch mode {
+				case "control-flood":
+					for i := 0; i < 257; i++ {
+						writeEvent(fmt.Sprintf("extra-%d", i), `{"notice":true}`)
+					}
+				case "control-oversize":
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.Repeat("x", 5<<20))
+				}
+			}
+			switch mode {
+			case "single-stream":
+				// Keep the slot long enough for a concurrent collector to be refused.
+				hold, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+				defer cancel()
+				<-hold.Done()
+			case "single-worker":
+				// A competing request cannot run until this bounded client read ends.
+				<-r.Context().Done()
+			}
 			return
 		}
 
@@ -288,6 +402,12 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 		mu.Lock()
 		snapshot := append([]sseLogEntry(nil), log...)
 		mu.Unlock()
+		if mode == "broadcast-ignores-checkpoint" {
+			for _, ev := range snapshot {
+				writeEvent(ev.eid, ev.data)
+			}
+			return
+		}
 		// Resume after the event whose opaque id matches Last-Event-ID.
 		start := -1
 		for i, ev := range snapshot {
@@ -307,6 +427,8 @@ func resumeServerWithCleanup(t *testing.T, mode string, closed *[]string) *httpt
 			writeEvent(ev.eid, ev.data)
 		}
 		switch mode {
+		case "resume-timeout-after-match":
+			<-r.Context().Done()
 		case "resume-flood":
 			for i := 0; i < 257; i++ {
 				writeEvent(fmt.Sprintf("extra-%d", i), `{"notice":true}`)
@@ -351,16 +473,19 @@ func TestResume_DirectionalAndPartialResults(t *testing.T) {
 	for _, tc := range []struct {
 		mode, direction string
 		incomplete      bool
+		indicator       bool
 	}{
 		{mode: "reverse-only", direction: "A resumed from B's checkpoint: yes"},
 		{mode: "forward-only", direction: "B resumed from A's checkpoint: yes"},
-		{mode: "a-empty-stream", direction: "A resumed from B's checkpoint: yes", incomplete: true},
-		{mode: "b-empty-stream", direction: "B resumed from A's checkpoint: yes", incomplete: true},
-		{mode: "b-own-denied-cross-vuln", direction: "B resumed from A's checkpoint: yes", incomplete: true},
+		{mode: "a-empty-stream", direction: "A resumed from B's checkpoint: yes", incomplete: true, indicator: true},
+		{mode: "b-empty-stream", direction: "B resumed from A's checkpoint: yes", incomplete: true, indicator: true},
+		{mode: "open-b-empty-stream", direction: "B resumed from A's checkpoint: yes", incomplete: true},
+		{mode: "b-own-denied-cross-vuln", direction: "B resumed from A's checkpoint: yes", incomplete: true, indicator: true},
 		{mode: "forward-resume-error", direction: "A resumed from B's checkpoint: yes", incomplete: true},
 		{mode: "reverse-resume-error", direction: "B resumed from A's checkpoint: yes", incomplete: true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			ts := resumeServer(t, tc.mode)
 			defer ts.Close()
 			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
@@ -371,6 +496,13 @@ func TestResume_DirectionalAndPartialResults(t *testing.T) {
 			}
 			if !strings.Contains(findings[0].Evidence, tc.direction) {
 				t.Fatalf("wrong replay direction: %+v", findings[0])
+			}
+			confidence, severity := attack.ConfirmedExploit, "high"
+			if tc.indicator {
+				confidence, severity = attack.RiskIndicator, "medium"
+			}
+			if findings[0].Confidence != confidence || findings[0].Severity != severity {
+				t.Fatalf("want %s/%s: %+v", severity, confidence, findings[0])
 			}
 			if strings.Contains(findings[0].Evidence, "evt-") || strings.Contains(findings[0].Evidence, "sess-1") ||
 				strings.Contains(findings[0].Evidence, "sess-2") {
@@ -487,31 +619,261 @@ func TestResume_SharedBroadcastIsNotSessionEvidence(t *testing.T) {
 func TestResume_BroadcastFiltering(t *testing.T) {
 	for _, tc := range []struct {
 		mode, reason string
+		both         bool
+		unobserved   bool
 		confirmed    bool
 	}{
-		{mode: "broadcast-a", reason: "every session-labeled event from session A was also sent to session B"},
-		{mode: "broadcast-b", reason: "every session-labeled event from session B was also sent to session A"},
-		{mode: "broadcast-different-ids", reason: "every session-labeled event from session A was also sent to session B"},
-		{mode: "broadcast-mixed", confirmed: true},
-		{mode: "b-own-error-cross-vuln", reason: "session B SSE stream could not be read, so session A events could not be checked for broadcasts"},
-		{mode: "b-own-conflict-cross-vuln", reason: "session B SSE stream could not be read, so session A events could not be checked for broadcasts"},
-		{mode: "broadcast-concurrent", reason: "every session-labeled event from session A was also sent to session B"},
+		{mode: "broadcast-a", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-b", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-different-ids", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-mixed", confirmed: true, both: true},
+		// Broadcasts sent only while the receiver was disconnected are indistinguishable.
+		{mode: "broadcast-on-connect", confirmed: true, both: true},
+		{mode: "b-initial-error-cross-vuln", reason: "initial receiving stream did not complete"},
+		{mode: "b-own-error-cross-vuln", reason: "control without Last-Event-ID did not complete"},
+		{mode: "b-own-conflict-cross-vuln", reason: "control without Last-Event-ID did not complete"},
+		{mode: "b-own-bad-request-cross-vuln", reason: "control without Last-Event-ID did not complete"},
+		{mode: "b-own-rate-limit-cross-vuln", reason: "control without Last-Event-ID did not complete"},
+		{mode: "b-own-timeout-cross-vuln", reason: "control without Last-Event-ID did not complete"},
+		{mode: "broadcast-before-receiver", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-gap", reason: "control without Last-Event-ID did not complete"},
+		{mode: "broadcast-late", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-ignores-checkpoint", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "live-backlog", reason: "matching data also appeared without Last-Event-ID"},
+		{mode: "broadcast-concurrent", reason: "session A SSE stream", unobserved: true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			ts := resumeServer(t, tc.mode)
 			defer ts.Close()
 			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
 				attack.Options{TimeoutSeconds: 5})
+			wantCount := 1
+			if tc.unobserved {
+				wantCount = 0
+			}
+			if len(findings) != wantCount {
+				t.Fatalf("want %d findings: findings=%+v err=%v", wantCount, findings, err)
+			}
 			if tc.confirmed {
-				if err != nil || len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit {
+				if err != nil || findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" {
 					t.Fatalf("session-only event was missed: findings=%+v err=%v", findings, err)
 				}
+			} else if !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("want inconclusive broadcast check (%s): findings=%+v err=%v", tc.reason, findings, err)
+			}
+			if tc.both {
 				if !strings.Contains(findings[0].Evidence, "B resumed from A's checkpoint: yes") ||
 					!strings.Contains(findings[0].Evidence, "A resumed from B's checkpoint: yes") {
 					t.Fatalf("expected both replay directions: %+v", findings[0])
 				}
-			} else if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("want inconclusive broadcast check (%s): findings=%+v err=%v", tc.reason, findings, err)
+			}
+			for _, finding := range findings {
+				if !tc.confirmed && (finding.Confidence != attack.RiskIndicator || finding.Severity != "medium" ||
+					!strings.Contains(finding.Description, "Manual verification")) {
+					t.Fatalf("ambiguous replay must remain a medium indicator: %+v", finding)
+				}
+			}
+		})
+	}
+}
+
+func TestResume_FreshControlPreservesBothDirections(t *testing.T) {
+	for _, mode := range []string{
+		"control-error", "control-empty", "control-broken",
+		"control-flood", "control-oversize", "live-backlog-first",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ts := resumeServer(t, mode)
+			defer ts.Close()
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
+				attack.Options{TimeoutSeconds: 5})
+			if len(findings) != 2 || !errors.Is(err, attack.ErrInconclusive) {
+				t.Fatalf("want retained replay observations: findings=%+v err=%v", findings, err)
+			}
+			if findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" ||
+				!strings.Contains(findings[0].Evidence, "A resumed from B's checkpoint: yes") ||
+				strings.Contains(findings[0].Evidence, "B resumed from A's checkpoint: yes") {
+				t.Fatalf("control failure downgraded the other direction: %+v", findings[0])
+			}
+			finding := findings[1]
+			if finding.Confidence != attack.RiskIndicator || finding.Severity != "medium" ||
+				!strings.Contains(finding.Description, "Manual verification") ||
+				!strings.Contains(finding.Evidence, "B resumed from A's checkpoint: yes") ||
+				strings.Contains(finding.Evidence, "A resumed from B's checkpoint: yes") {
+				t.Fatalf("control failure lost a direction or overstated confidence: %+v", finding)
+			}
+			reason := "control without Last-Event-ID did not complete"
+			if mode == "live-backlog-first" {
+				reason = "matching data also appeared without Last-Event-ID"
+			}
+			if !strings.Contains(err.Error(), reason) {
+				t.Fatalf("lost the control outcome: %v", err)
+			}
+		})
+	}
+}
+
+func TestResume_SequentialCapture(t *testing.T) {
+	for _, tc := range []struct {
+		mode       string
+		reverse    bool
+		incomplete bool
+		indicator  bool
+	}{
+		{mode: "single-stream", reverse: true},
+		{mode: "single-worker", reverse: true},
+		{mode: "single-session", incomplete: true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			ts := resumeServer(t, tc.mode)
+			defer ts.Close()
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
+				attack.Options{TimeoutSeconds: 5})
+			if len(findings) != 1 || errors.Is(err, attack.ErrInconclusive) != tc.incomplete ||
+				(!tc.incomplete && err != nil) {
+				t.Fatalf("sequential capture lost replay evidence: findings=%+v err=%v", findings, err)
+			}
+			finding := findings[0]
+			confidence, severity := attack.ConfirmedExploit, "high"
+			if tc.indicator {
+				confidence, severity = attack.RiskIndicator, "medium"
+			}
+			if finding.Confidence != confidence || finding.Severity != severity ||
+				!strings.Contains(finding.Evidence, "B resumed from A's checkpoint: yes") ||
+				strings.Contains(finding.Evidence, "A resumed from B's checkpoint: yes") != tc.reverse {
+				t.Fatalf("wrong replay outcome: %+v", finding)
+			}
+		})
+	}
+}
+
+func TestResume_OpenStreams(t *testing.T) {
+	for _, mode := range []string{
+		"open-vulnerable", "open-quiet-controls", "open-broadcast-a",
+		"control-timeout", "resume-timeout-after-match",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ts := resumeServer(t, mode)
+			defer ts.Close()
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
+				attack.Options{TimeoutSeconds: 5})
+			if len(findings) != 1 {
+				t.Fatalf("want one replay finding: findings=%+v err=%v", findings, err)
+			}
+			finding := findings[0]
+			if mode == "open-broadcast-a" {
+				if !errors.Is(err, attack.ErrInconclusive) || finding.Confidence != attack.RiskIndicator ||
+					finding.Severity != "medium" || !strings.Contains(err.Error(), "matching data also appeared without Last-Event-ID") {
+					t.Fatalf("broadcast was confirmed: findings=%+v err=%v", findings, err)
+				}
+				if strings.Contains(err.Error(), "did not complete") || strings.Contains(err.Error(), "could not be read completely") {
+					t.Fatalf("open stream was treated as unfinished: %v", err)
+				}
+				return
+			}
+			if err != nil || finding.Confidence != attack.ConfirmedExploit || finding.Severity != "high" ||
+				!strings.Contains(finding.Evidence, "B resumed from A's checkpoint: yes") ||
+				!strings.Contains(finding.Evidence, "A resumed from B's checkpoint: yes") {
+				t.Fatalf("open stream lost a confirmed replay: findings=%+v err=%v", findings, err)
+			}
+		})
+	}
+}
+
+func TestResume_InterruptedControl(t *testing.T) {
+	for _, parentCanceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parent-canceled=%t", parentCanceled), func(t *testing.T) {
+			t.Parallel()
+			ts := resumeServer(t, "control-timeout")
+			defer ts.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timeout := 1
+			if parentCanceled {
+				timeout = 5
+				timer := time.AfterFunc(time.Second, cancel)
+				defer timer.Stop()
+			}
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(ctx, ts.URL,
+				attack.Options{TimeoutSeconds: timeout})
+			if !errors.Is(err, attack.ErrInconclusive) {
+				t.Fatalf("interrupted control was treated as complete: findings=%+v err=%v", findings, err)
+			}
+			if parentCanceled {
+				if len(findings) != 0 {
+					t.Fatalf("canceled resume produced a finding: %+v", findings)
+				}
+			} else if len(findings) != 2 || findings[1].Confidence != attack.RiskIndicator || findings[1].Severity != "medium" {
+				t.Fatalf("client timeout did not leave a medium indicator: findings=%+v err=%v", findings, err)
+			}
+		})
+	}
+}
+
+func TestResume_TrailingErrorPreservesMatches(t *testing.T) {
+	for _, mode := range []string{"resume-broken", "resume-flood", "resume-oversize"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ts := resumeServer(t, mode)
+			defer ts.Close()
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), ts.URL,
+				attack.Options{TimeoutSeconds: 5})
+			if len(findings) != 1 || !errors.Is(err, attack.ErrInconclusive) ||
+				!strings.Contains(err.Error(), "response could not be read completely") {
+				t.Fatalf("completed replay was discarded after a read error: findings=%+v err=%v", findings, err)
+			}
+			finding := findings[0]
+			if finding.Confidence != attack.ConfirmedExploit || finding.Severity != "high" ||
+				!strings.Contains(finding.Evidence, "B resumed from A's checkpoint: yes") ||
+				!strings.Contains(finding.Evidence, "A resumed from B's checkpoint: yes") {
+				t.Fatalf("completed replay lost confidence or a direction: %+v", finding)
+			}
+		})
+	}
+}
+
+func TestResume_ReportRedaction(t *testing.T) {
+	for _, tc := range []struct {
+		mode, suffix string
+		userinfo     bool
+		rejected     bool
+	}{
+		{mode: "vulnerable", suffix: "?token=endpoint-query"},
+		{mode: "broadcast-a", suffix: "?token=endpoint-query"},
+		// The shared HTTP client rejects userinfo and fragments before probing.
+		{mode: "vulnerable", userinfo: true, rejected: true},
+		{mode: "vulnerable", suffix: "?token=endpoint-query#endpoint-fragment", rejected: true},
+		{mode: "broadcast-a", suffix: "?token=endpoint-query#endpoint-fragment", userinfo: true, rejected: true},
+	} {
+		t.Run(fmt.Sprintf("%s/userinfo=%t/suffix=%t", tc.mode, tc.userinfo, tc.suffix != ""), func(t *testing.T) {
+			ts := resumeServer(t, tc.mode)
+			defer ts.Close()
+			target := ts.URL + tc.suffix
+			if tc.userinfo {
+				target = strings.Replace(target, "://", "://endpoint-user:endpoint-password@", 1)
+			}
+			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(t.Context(), target,
+				attack.Options{TimeoutSeconds: 5})
+			if tc.rejected {
+				if len(findings) != 0 || !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("rejected URL produced a result: findings=%+v err=%v", findings, err)
+				}
+			} else {
+				indicator := tc.mode == "broadcast-a"
+				if len(findings) != 1 || errors.Is(err, attack.ErrInconclusive) != indicator ||
+					(!indicator && err != nil) {
+					t.Fatalf("missing replay report: findings=%+v err=%v", findings, err)
+				}
+			}
+			report := fmt.Sprintf("%+v %v", findings, err)
+			for _, secret := range []string{"endpoint-user", "endpoint-password", "endpoint-query", "endpoint-fragment", "sess-1", "sess-2", "evt-", `"secret"`, `"broadcast"`} {
+				if strings.Contains(report, secret) {
+					t.Fatalf("report exposed %q: %s", secret, report)
+				}
 			}
 		})
 	}
@@ -585,13 +947,13 @@ func TestResume_IncompleteSetupAndStreams(t *testing.T) {
 		{"same-session", "second distinct session"},
 		{"resume-error", "session B SSE resume"},
 		{"resume-drop", "session B SSE resume"},
-		{"resume-broken", "session B SSE resume"},
-		{"resume-flood", "session B SSE resume"},
-		{"resume-oversize", "session B SSE resume"},
+		{"resume-conflict", "live, available receiving session"},
+		{"resume-expired", "live, available receiving session"},
 		{"resume-timeout", "session B SSE resume"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			ts := resumeServer(t, tc.mode)
 			defer ts.Close()
 			findings, err := mcpattack.NewSSEResumeReplayExecutor(sseRuleCtx()).Execute(
