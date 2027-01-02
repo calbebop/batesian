@@ -703,6 +703,41 @@ func TestSessionFixation_SessionRefusalResponses(t *testing.T) {
 	}
 }
 
+func TestSessionFixation_InternalCrossPrincipalIsInconclusive(t *testing.T) {
+	for _, message := range []string{"Authorization service unavailable", "Permission denied"} {
+		for _, status := range []int{400, 200, 401, 403, 404} {
+			t.Run(fmt.Sprintf("%d/%s", status, message), func(t *testing.T) {
+				base := fixationServer(t, "fixable")
+				defer base.Close()
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					if req["method"] != "tools/list" || r.Header.Get("Authorization") != "Bearer victim-token" {
+						return false
+					}
+					writeSessionError(w, status, -32603, req["id"], message)
+					return true
+				})
+				defer srv.Close()
+				opts := testOpts()
+				opts.Principals = []attack.Principal{{Name: "victim", Token: "victim-token"}}
+				findings, err := mcpattack.NewSessionFixationExecutor(sfRuleCtx()).Execute(context.Background(), srv.URL, opts)
+				outcome := "unobserved"
+				if status == 401 || status == 403 {
+					outcome = "refused"
+					if err != nil {
+						t.Fatalf("HTTP auth denial must complete the borrow check: %v", err)
+					}
+				} else if !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("internal cross-principal error must stay inconclusive: %v", err)
+				}
+				if len(findings) != 1 || findings[0].Confidence != attack.ConfirmedExploit || findings[0].Severity != "high" ||
+					len(findings[0].Chain) != 3 || !strings.Contains(findings[0].Evidence, "cross-principal borrow (victim): "+outcome) {
+					t.Fatalf("base fixation finding must retain the borrow outcome: %+v", findings)
+				}
+			})
+		}
+	}
+}
+
 func TestSessionFixation_CrossPrincipalAuthMustMatch(t *testing.T) {
 	base := fixationServer(t, "fixable")
 	defer base.Close()

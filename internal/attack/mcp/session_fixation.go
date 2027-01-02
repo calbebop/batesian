@@ -243,6 +243,8 @@ func sessionRefusalMessage(message string, allowServer bool) bool {
 		strings.Contains(message, "no valid session") || strings.Contains(message, "session not initialized") ||
 		strings.Contains(message, "session is not initialized") || strings.Contains(message, "missing session id") ||
 		strings.Contains(message, "mcp-session-id header is required") ||
+		strings.Contains(message, "session id is required") || strings.Contains(message, "mcp-session-id header is missing") ||
+		strings.Contains(message, "session does not exist") ||
 		strings.Contains(message, "missing mcp-session-id") || strings.Contains(message, "session id required") ||
 		strings.Contains(message, "is invalid during session initialization") ||
 		strings.Contains(message, "a new session can only be created by an initialize request")
@@ -291,6 +293,16 @@ func sessionResponseStatus(resp *attack.Response) bool {
 		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
 }
 
+// An internal error cannot establish a denial, regardless of its message.
+// Explicit HTTP authentication denials take precedence.
+func sessionInternalFailure(resp *attack.Response) bool {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return false
+	}
+	code, _ := jsonRPCErrorCode(resp.Body)
+	return code == -32603
+}
+
 // Auth errors must answer this request. A code alone does not establish a denial.
 func sessionAuthRefusal(resp *attack.Response, expectedID int) bool {
 	body, ok := parseResponseBody(resp.Body)
@@ -314,6 +326,9 @@ func (e *SessionFixationExecutor) sessionAccepted(ctx context.Context, client *a
 		"params":  map[string]interface{}{},
 	})
 	if err != nil || resp == nil {
+		return accessUndetermined
+	}
+	if sessionInternalFailure(resp) {
 		return accessUndetermined
 	}
 	// The control uses the credential that already worked with the chosen ID.

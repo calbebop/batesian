@@ -76,7 +76,7 @@ func sessionVerdictServer(t *testing.T, mode string) *httptest.Server {
 					}
 					return
 				}
-				result(map[string]interface{}{"tools": []interface{}{}})
+				result(map[string]interface{}{"tools": []interface{}{map[string]interface{}{"name": "test-tool"}}})
 			case "anonymous":
 				if mode == "rpc-auth-list" {
 					rpcError(-32001, "Permission denied")

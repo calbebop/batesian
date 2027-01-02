@@ -315,6 +315,9 @@ func (e *SessionAsCredentialExecutor) toolsList(ctx context.Context, client *att
 	}
 	body, _ := parseResponseBody(resp.Body)
 	if mode == listAuthOnly {
+		if sessionInternalFailure(resp) {
+			return accessUndetermined, nil
+		}
 		if sessionAuthRefusal(resp, 2) {
 			return accessRefused, nil
 		}

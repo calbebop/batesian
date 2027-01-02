@@ -751,6 +751,9 @@ func TestSessionAsCredential_MissingSessionRefusals(t *testing.T) {
 			"Missing Mcp-Session-Id header",
 			"method \"tools/list\" is invalid during session initialization",
 			"Session ID required",
+			"Session ID is required",
+			"Mcp-Session-Id header is missing",
+			"Session does not exist",
 			"A new session can only be created by an initialize request",
 		} {
 			t.Run(fmt.Sprintf("%d/%s", status, message), func(t *testing.T) {
@@ -985,7 +988,7 @@ func TestSessionAsCredential_ControlErrorBoundaries(t *testing.T) {
 }
 
 func TestSessionAsCredential_ListingComparison(t *testing.T) {
-	for _, shape := range []string{"same", "reordered", "empty", "disjoint", "public-only", "overlap",
+	for _, shape := range []string{"same", "reordered", "empty", "both-empty", "disjoint", "public-only", "overlap",
 		"paginated", "baseline-paginated", "both-paginated", "both-paginated-empty", "invalid-name"} {
 		t.Run(shape, func(t *testing.T) {
 			base := sessionCredServer(t, "session-authenticates")
@@ -1001,6 +1004,8 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 					t.Error("comparison must not request another page")
 				}
 				switch shape {
+				case "both-empty":
+					names = nil
 				case "baseline-paginated":
 					if r.Header.Get("Authorization") != "" {
 						cursor = "baseline-cursor-sentinel"
@@ -1061,6 +1066,56 @@ func TestSessionAsCredential_ListingComparison(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSessionAsCredential_InternalReplayIsInconclusive(t *testing.T) {
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Authorization service unavailable"}}`,
+		`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Permission denied"}}`,
+	} {
+		for _, status := range []int{400, 200, 401, 403, 404} {
+			t.Run(fmt.Sprintf("%d/%s", status, body), func(t *testing.T) {
+				base := sessionCredServer(t, "session-authenticates")
+				defer base.Close()
+				var replayCalls atomic.Int32
+				srv := sessionReplyServer(t, base, func(w http.ResponseWriter, r *http.Request, req map[string]interface{}) bool {
+					if r.URL.Path != "/mcp" {
+						w.WriteHeader(http.StatusNotFound)
+						return true
+					}
+					if req["method"] != "tools/list" {
+						return false
+					}
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case r.Header.Get("Authorization") != "":
+						_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"example","inputSchema":{"type":"object"}}]}}`))
+					case r.Header.Get("Mcp-Session-Id") == "":
+						writeSessionError(w, 400, -32000, req["id"], "Missing session ID")
+					case strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "batesian-never-issued-"):
+						w.WriteHeader(http.StatusNotFound)
+					default:
+						replayCalls.Add(1)
+						w.WriteHeader(status)
+						_, _ = w.Write([]byte(body))
+					}
+					return true
+				})
+				defer srv.Close()
+				findings, err := runSessionCred(t, srv)
+				if replayCalls.Load() != 1 || len(findings) != 0 {
+					t.Fatalf("replay must run without a finding: calls=%d findings=%+v err=%v", replayCalls.Load(), findings, err)
+				}
+				if status == 401 || status == 403 {
+					if err != nil {
+						t.Fatalf("HTTP auth denial must be clean: %v", err)
+					}
+				} else if !errors.Is(err, attack.ErrInconclusive) {
+					t.Fatalf("internal replay error must stay inconclusive: %v", err)
+				}
+			})
+		}
 	}
 }
 

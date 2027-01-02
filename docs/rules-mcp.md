@@ -925,9 +925,9 @@ plain text session refusal of at most 512 bytes on 4xx. This includes HTTP 400
 "No valid session ID provided" at initialize. HTTP 408, HTTP 429, HTTP 5xx,
 and JSON-RPC errors with code -32603 do not establish a session refusal.
 "Server not initialized" counts on 4xx. Unrelated backend errors do not count.
-HTTP auth refusals and matching JSON-RPC auth errors complete a cross-principal
-denial. An unfinished borrow leaves the base fixation finding confirmed, but
-returns inconclusive for the borrow.
+HTTP auth refusals and matching JSON-RPC auth errors other than -32603 complete
+a cross-principal denial. An unfinished borrow leaves the base fixation finding
+confirmed, but returns inconclusive for the borrow.
 
 If initialize echoed the chosen ID and the follow-up worked, an unfinished
 never-initialized control yields a medium risk indicator and inconclusive.

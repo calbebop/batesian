@@ -51,7 +51,7 @@ info:
     for later rules.
 
     With a second principal, the rule checks whether it can borrow the session.
-    HTTP auth refusals and matching JSON-RPC auth errors complete a denial.
+    HTTP auth refusals and matching JSON-RPC auth errors other than -32603 complete a denial.
     Accepted borrows add a provenance hop. An unfinished borrow leaves the base
     fixation finding confirmed, but returns inconclusive for the borrow.
 

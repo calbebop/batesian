@@ -274,7 +274,7 @@ func sameToolListing(baseline, stripped map[string]interface{}) bool {
 	}
 	want, wantOK := names(baseline)
 	got, gotOK := names(stripped)
-	if !wantOK || !gotOK || len(want) != len(got) || wantMore && len(want) == 0 {
+	if !wantOK || !gotOK || len(want) != len(got) || len(want) == 0 {
 		return false
 	}
 	for name, count := range want {
