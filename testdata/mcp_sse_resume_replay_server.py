@@ -6,8 +6,8 @@ Deliberately vulnerable MCP Streamable HTTP test server for validating:
 
 Flow the scanner drives:
   - initialize (POST) -> server mints a distinct Mcp-Session-Id per session
-  - GET (Accept: text/event-stream) with no Last-Event-ID -> emits two
-    session-specific events with opaque ids and records them in a GLOBAL log
+  - GET (Accept: text/event-stream) with no Last-Event-ID -> emits a new
+    session event every 200 ms and records it in a GLOBAL log
   - GET with Last-Event-ID=<opaque id> -> VULNERABLE: replays every logged event
     after that id regardless of which session created it
 
@@ -19,6 +19,7 @@ Validate against it:
 
 Run: python testdata/mcp_sse_resume_replay_server.py
 """
+import asyncio
 import json
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -52,26 +53,20 @@ async def mcp_post(request: Request) -> Response:
 
 
 async def mcp_get(request: Request) -> Response:
-    global _events
     sid = request.headers.get("mcp-session-id", "")
     leid = request.headers.get("last-event-id", "")
 
     if leid == "":
-        # Emit two session-specific events with OPAQUE (non-numeric) ids, so a
-        # resume from the first event's id can replay the second. Real MCP SDKs
-        # mint opaque ids; the spec does not guarantee numeric ones.
-        fresh = []
-        for _ in range(2):
-            _events += 1
-            eid = f"evt-{sid}-{_events}"
-            data = json.dumps({"sid": sid, "secret": f"S-{sid}-{_events}"})
-            entry = {"eid": eid, "sid": sid, "data": data}
-            LOG.append(entry)
-            fresh.append(entry)
+        async def gen_new():
+            global _events
+            while not await request.is_disconnected():
+                _events += 1
+                eid = f"evt-{sid}-{_events}"
+                data = json.dumps({"sid": sid, "secret": f"S-{sid}-{_events}"})
+                LOG.append({"eid": eid, "sid": sid, "data": data})
+                yield f"id: {eid}\ndata: {data}\n\n"
+                await asyncio.sleep(0.2)
 
-        def gen_new():
-            for ev in fresh:
-                yield f"id: {ev['eid']}\ndata: {ev['data']}\n\n"
         return StreamingResponse(gen_new(), media_type="text/event-stream")
 
     # Resume after the event whose opaque id matches Last-Event-ID.
