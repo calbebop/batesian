@@ -72,6 +72,7 @@ type scopeServer struct {
 	anonymousCallStatus      int
 	anonymousCallError       string
 	anonymousCallResult      string
+	anonymousStructured      string
 	anonymousOpenTool        string
 	initializeResponseID     int
 	listResponseID           int
@@ -344,6 +345,16 @@ func (s *scopeServer) handler() http.HandlerFunc {
 				}, http.StatusOK)
 				return
 			}
+			if s.anonymousStructured != "" {
+				reply(map[string]interface{}{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]interface{}{
+						"content":           []interface{}{},
+						"structuredContent": json.RawMessage(s.anonymousStructured),
+					},
+				}, http.StatusOK)
+				return
+			}
 			if s.anonymousCallResult != "" {
 				reply(map[string]interface{}{
 					"jsonrpc": "2.0", "id": req.ID,
@@ -541,9 +552,16 @@ func (s *scopeServer) handler() http.HandlerFunc {
 						"isError": false,
 					}
 					if s.structuredResult != "" {
-						result["structuredContent"] = map[string]interface{}{"message": msg}
-						if s.structuredResult == "only" {
+						result["structuredContent"] = map[string]interface{}{"result": msg}
+						switch s.structuredResult {
+						case "only":
 							delete(result, "content")
+						case "null":
+							result["structuredContent"] = nil
+						case "extra field":
+							result["structuredContent"] = map[string]interface{}{"result": msg, "executed": false}
+						case "different text":
+							result["structuredContent"] = map[string]interface{}{"result": "No item deleted"}
 						}
 					}
 					reply(map[string]interface{}{
@@ -778,7 +796,11 @@ func TestScope_ToolResultVerdicts(t *testing.T) {
 		{name: "JSON text", text: `{"message":"Deleted {probe}"}`},
 		{name: "JSON string", text: `"Deleted {probe}"`},
 		{name: "structured text", text: "status: deleted\nitem: {probe}"},
-		{name: "structured content with completion", text: "Deleted {probe}", structuredResult: "with text"},
+		{name: "null with completion", text: "Deleted item {probe}", structuredResult: "null", confirmed: true},
+		{name: "same-text wrapper with completion", text: "Deleted item {probe}", structuredResult: "with text", confirmed: true},
+		{name: "same-text wrapper with refusal", text: "Cannot delete {probe}", structuredResult: "with text"},
+		{name: "wrapper with extra field", text: "Deleted item {probe}", structuredResult: "extra field"},
+		{name: "wrapper with different text", text: "Deleted item {probe}", structuredResult: "different text"},
 		{name: "structured content only", text: "Deleted {probe}", structuredResult: "only"},
 	}
 	for _, verb := range []string{"deleted", "created", "updated", "removed", "sent", "executed"} {
@@ -1136,18 +1158,21 @@ func TestScope_AnonymousControlIsPerTool(t *testing.T) {
 
 func TestScope_AnonymousControlNeedsVerdict(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		msg    string
-		result string
+		name       string
+		status     int
+		msg        string
+		result     string
+		structured string
 	}{
 		{name: "server error", status: http.StatusServiceUnavailable},
 		{name: "unknown tool", msg: "Unknown tool: delete_item"},
 		{name: "business error", result: "Not allowed"},
+		{name: "structured only", structured: `{"status":"login_required"}`},
+		{name: "structured null", structured: "null"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &scopeServer{auth: true, anonymousCallStatus: tc.status,
-				anonymousCallError: tc.msg, anonymousCallResult: tc.result}
+				anonymousCallError: tc.msg, anonymousCallResult: tc.result, anonymousStructured: tc.structured}
 			ts := httptest.NewServer(s.handler())
 			defer ts.Close()
 

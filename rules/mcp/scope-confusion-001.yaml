@@ -22,12 +22,15 @@ info:
     A high confirmed finding requires matching successful completion statements
     naming the probe value, with all controls for that tool finished.
     Only whole affirmative sentences qualify, e.g. Deleted item <probe>.
-    Other successful tool responses are medium indicators, including no-op text
-    and structured or JSON output. They do not make a completed check inconclusive.
+    Other successful tool responses are medium indicators, including no-op text,
+    structured or JSON output, and refusals the rule does not recognize.
+    Structured content that is null or only repeats the text is ignored. A successful
+    reply worded as a permission refusal leaves the check inconclusive. The
+    indicators alone do not.
     Canary-specific errors are also medium indicators because validation can
     precede execution. Generic errors do not establish a scope verdict.
 
-    At most six privileged-looking tools are tested. Extra tools or a listing
+    At most six privileged-looking tools are tested. Extra privileged-looking tools or a listing
     failure after six make the check inconclusive; findings are kept.
     Exactly six with a complete listing is complete. Earlier listing failures
     stop the check before tool calls.

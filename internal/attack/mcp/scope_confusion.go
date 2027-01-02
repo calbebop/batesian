@@ -552,10 +552,23 @@ func (e *ScopeConfusionExecutor) callAs(ctx context.Context, client *attack.HTTP
 		sb.WriteString(c.Text)
 		sb.WriteString("\n")
 	}
-	structured := len(body.Result.StructuredContent) > 0
 	text := sb.String()
+	// The anonymous control must establish its verdict from text alone.
+	raw := body.Result.StructuredContent
+	structured := len(principalIdentityHeaders(p)) > 0 && len(raw) > 0 && strings.TrimSpace(string(raw)) != "null"
+	if structured && strings.TrimSpace(text) != "" {
+		// Some servers repeat the text in a single-field structured wrapper.
+		var wrapper map[string]interface{}
+		if json.Unmarshal(raw, &wrapper) == nil && len(wrapper) == 1 {
+			for _, value := range wrapper {
+				if repeated, ok := value.(string); ok && repeated == strings.TrimSuffix(text, "\n") {
+					structured = false
+				}
+			}
+		}
+	}
 	if structured && strings.TrimSpace(text) == "" {
-		text = string(body.Result.StructuredContent)
+		text = string(raw)
 	}
 	return scopeCallOutcome{text: text, structured: structured, toolError: body.Result.IsError, answered: true}
 }

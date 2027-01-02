@@ -1624,11 +1624,13 @@ completion statements naming the probe value, with all controls for that tool
 finished and the anonymous call refused.
 Only whole affirmative sentences qualify, e.g. `Deleted item <probe>` or `Item <probe> has been deleted`.
 Other successful tool responses are **medium indicators**, including no-op text,
-structured or JSON output, ambiguous refusals, and differing outputs. These indicators alone
-do not make the check inconclusive. Canary-specific errors are also **medium
+structured or JSON output, refusals the rule does not recognize, and differing outputs.
+Structured content that is null or only repeats the text is ignored. A successful
+reply worded as a permission refusal, such as "Permission denied", leaves the check
+inconclusive. The indicators alone do not. Canary-specific errors are also **medium
 indicators**: validation may precede execution. Generic errors leave the check inconclusive.
 
-At most six privileged-looking tools are tested. Extra tools or a listing
+At most six privileged-looking tools are tested. Extra privileged-looking tools or a listing
 failure after six make the check **inconclusive**, while keeping findings.
 Exactly six with a complete listing is complete. Earlier listing failures
 stop the check before tool calls. Tools beyond the cap need no approval and
