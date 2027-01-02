@@ -24,16 +24,50 @@ info:
 
     ORACLE. Many servers resolve the joined path before opening it, and say
     where they looked when it is not there (a Node ENOENT names the resolved
-    absolute path). The rule sends the baseline plus six traversal payloads per candidate parameter - literal absolute dot-dot, backslash, URL-encoded dot-dot, double-encoded dot-dot, mixed separators, and drive-lettered. Encoded forms catch servers that validate before decoding; the canonicalization-bypass class behind CVE-2026-53766 (symlink and encoding aliasing) escapes precisely there. The baseline is a
-    no-traversal baseline naming only the canary, an absolute path carrying a
-    dot-dot chain, and a backslash variant for Windows-style joins. The finding
-    fires only when a traversal probe discloses a RESOLVED absolute lookup in a
-    directory outside the baseline's own tree - the server's own resolution
-    proves the escape, with zero bytes read. An echo of the caller's input with
-    its dot-dot segments intact is not resolution evidence and is ignored, so a
-    chatty tool is not accused of traversal for repeating what it was sent.
-    Rejected payloads do not stop later encodings or approved tools. Rejected
-    variants remain not tested unless another variant proves an escape.
+    absolute path). The rule sends a baseline and up to six payloads per parameter.
+    These use literal absolute dot-dot, backslashes, URL-encoded dot-dot,
+    double-encoded dot-dot, mixed separators, and drive letters. Encoded forms
+    catch validation before decoding, as in CVE-2026-53766. The baseline names
+    only the canary. A high confirmed finding needs a resolved absolute lookup
+    outside the baseline directory and a completed baseline lookup. The baseline
+    directory may differ from the configured sandbox boundary. The rule does not
+    discover that boundary. Paths with dot-dot segments are ignored. Selected
+    missing-file diagnostics are recognized, including the ENOENT open form.
+    Not every Python, Go, or Node error format is supported.
+
+    Refusal checks cover the whole message, including separate text content items.
+    They recognize outside-directory wording, missing files "in" allowed directories
+    or workspaces, and traversal detected or blocked. A refusal takes precedence.
+    A definite missing-file error can override a shared generic wrapper such as
+    "request rejected". Shared explicit containment wording leaves the lookup uncertain.
+    Mentioning an allowed root alone is not a refusal. OS permission errors alone
+    do not show containment. A bare resolved path counts as lookup evidence only when
+    it is the whole error reply. Missing-file wording on another line counts only
+    when the path's own line contains only that path and punctuation, and the rest
+    of the reply contains only missing-file wording and punctuation.
+    Successful path-only replies remain uncertain.
+    Trailing diagnostics are excluded from path comparisons.
+
+    An outside path with uncertain lookup evidence produces a medium risk indicator
+    and ErrInconclusive. This includes an unclear baseline lookup or shared
+    containment wording with a definite missing-file error. Observations
+    survive later probe failures. An incomplete check alone produces no finding.
+    A clearly contained path with unfamiliar wording adds no uncertainty. An unclear
+    baseline still leaves the check incomplete. Findings omit returned paths,
+    markers, IDs, credentials, and response text.
+
+    A completed text baseline without a resolved path skips that parameter and
+    continues to later approved candidates. Baseline HTTP 400, 403, 404, and 422
+    responses also skip that parameter and retain an incomplete result. These
+    statuses on payloads allow later encodings and candidates to run. A later
+    escape can be confirmed when its own baseline and lookup evidence are complete.
+    Unrelated incomplete parameters still leave the overall scan incomplete.
+    Transport failures, HeaderMismatch, other HTTP errors (including 429 and 5xx),
+    malformed replies, incomplete results, and empty or non-text content stop later
+    candidates on that wire. Existing backend errors after a valid baseline that
+    provide no path can still be ignored.
+    Parameters past the limit of eight per wire are reported as not tested.
+    The error also lists any tools still awaiting approval.
 
     Candidates are approved, read-only annotated tools exposing a string parameter named
     like a filesystem path ("path", "file_path", "filename", "directory", ...).

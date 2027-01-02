@@ -216,7 +216,7 @@ wire is usable, the rule reports that it could not test.
 | `mcp-session-as-credential-001` | [Session ID Accepted as a Credential](#mcp-session-as-credential-001) | High | confirmed | CWE-287 / CWE-565 |
 | `mcp-session-principal-001` | [Session Principal Binding](#mcp-session-principal-001) | High | policy-confirmed | CWE-639 |
 | `mcp-log-optin-001` | [Log Notifications Without a Per-Request Opt-In](#mcp-log-optin-001) | Medium | confirmed | CWE-200 / CWE-532 |
-| `mcp-tool-param-traversal-001` | [Tool Path Traversal](#mcp-tool-param-traversal-001) | High | confirmed | CWE-22 |
+| `mcp-tool-param-traversal-001` | [Tool Path Traversal](#mcp-tool-param-traversal-001) | High / Medium | confirmed / indicator | CWE-22 |
 | `mcp-filesystem-suffix-001` | [Filesystem Trailing-Character Boundary](#mcp-filesystem-suffix-001) | Medium | indicator | CWE-436 |
 | `mcp-filesystem-symlink-001` | [Filesystem Symlink Metadata Exposure](#mcp-filesystem-symlink-001) | Low | indicator | CWE-200 |
 | `mcp-fetch-robots-001` | [Fetch Robots Path Canonicalization](#mcp-fetch-robots-001) | Low | indicator | CWE-41 |
@@ -1354,7 +1354,7 @@ the ones migrating off `logging/setLevel`.
 
 ### mcp-tool-param-traversal-001
 
-**Tool Path Traversal (Unvalidated Filesystem Arguments)** | Severity: High | CWE-22
+**Tool Path Traversal (Unvalidated Filesystem Arguments)** | Severity: High / Medium | CWE-22
 
 Probes whether read-only MCP tools validate filesystem-style path arguments
 against escaping their intended root. A tool that joins a caller-supplied path
@@ -1377,22 +1377,53 @@ If a candidate lacks approval, the rule reports not tested rather than clean.
 
 **Oracle.** Servers that resolve the joined path before opening it usually say
 where they looked when it is not there; a Node ENOENT names the resolved
-absolute path. Seven requests go to each candidate parameter: a no-traversal baseline naming
+absolute path. Up to seven requests go to each candidate parameter: a baseline naming
 only the canary, then six payloads - literal absolute dot-dot, backslash,
 URL-encoded dot-dot (validate-before-decode bugs), double-encoded dot-dot
 (two decode passes), mixed separators, and drive-lettered joins. The encoding
 variants exist because canonicalization is where the real-world bypasses live:
 CVE-2026-53766 escaped symlink-aware validation through exactly the gap between
-what is checked and what the filesystem resolves. The finding fires only when a
-traversal probe discloses a **resolved** absolute lookup in a directory outside
-the baseline's own tree - the server's own resolution proves the escape with
-zero bytes read. An echo of the caller's input with its dot-dot segments intact
-is not resolution evidence and is ignored, so a chatty read-only tool is not
-accused of traversal for repeating what it was sent. Without a resolved
-baseline lookup, the rule stops before sending traversal payloads and reports
-the probe inconclusive. A rejected payload does not prevent later encodings
-from being tested. If any payload is rejected and none proves an escape, the
-result is not tested rather than clean.
+what is checked and what the filesystem resolves.
+
+A high confirmed finding needs a resolved absolute lookup outside the baseline
+directory and a completed baseline lookup. The comparison uses the baseline
+directory, which may differ from the configured sandbox boundary. It does not
+discover that boundary. Paths with dot-dot segments are ignored. The parser
+recognizes selected missing-file diagnostics, including the ENOENT open form.
+It does not support every Python, Go, or Node error format.
+
+Refusal checks cover the whole message, including separate text content items.
+They recognize outside-directory wording, missing files "in" allowed directories
+or workspaces, and traversal detected or blocked. A refusal takes precedence.
+A definite missing-file error can override a shared generic wrapper such as
+"request rejected". Shared explicit containment wording leaves the lookup uncertain.
+Mentioning an allowed root alone is not a refusal. OS errors such as
+"Access denied", "Permission denied", and "Operation not permitted" alone do
+not show containment. A bare resolved path counts as lookup evidence only when
+it is the whole error reply. Missing-file wording on another line counts only
+when the path's own line contains only that path and punctuation, and the rest
+of the reply contains only missing-file wording and punctuation.
+Successful path-only replies remain uncertain.
+Trailing diagnostics are excluded from path comparisons.
+
+An outside path with uncertain lookup evidence produces a medium risk indicator
+and `ErrInconclusive`. This includes an unclear baseline lookup or shared
+containment wording with a definite missing-file error. Observations
+survive later probe failures. An incomplete check alone produces no finding.
+A clearly contained path with unfamiliar wording adds no uncertainty, but an
+unclear baseline still leaves the check incomplete. Findings omit returned
+paths, probe markers, IDs, credentials, and response text.
+
+A completed text baseline without a resolved path skips that parameter and
+continues to later approved candidates. Baseline HTTP 400, 403, 404, and 422
+responses also skip that parameter and retain an incomplete result. The same
+statuses on payloads allow later encodings and candidates to run. A later
+escape can be confirmed when its own baseline and lookup evidence are complete;
+unrelated incomplete parameters still leave the overall scan incomplete.
+Transport failures, HeaderMismatch, other HTTP errors (including 429 and 5xx),
+malformed replies, incomplete results, and empty or non-text content stop later
+candidates on that wire. Existing backend errors after a valid baseline that
+provide no path can still be ignored.
 
 POSIX root paths remain contained under `/`; Windows case and slash differences
 are normalized before comparison. Quoted path components in server errors are
@@ -1403,7 +1434,9 @@ filesystem path (`path`, `file_path`, `filename`, `directory`, ...). A server
 whose safe tools take no such parameter reports clean: the rule does not
 dispatch unannotated tools, and the catalog records that trade-off here rather
 than hiding it behind a clean-looking result.
-The rule tests eligible parameters in name order, up to eight per wire.
+The rule tests up to eight eligible parameters per wire, in name order within
+each tool. If there are more, it keeps its findings and reports the check as
+incomplete. The error also lists any tools still awaiting approval.
 
 ---
 
