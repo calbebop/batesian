@@ -32,14 +32,20 @@ func (e *BatchBypassExecutor) Execute(ctx context.Context, target string, opts a
 	// server's auth gate. Injecting opts.Token would mask the bypass.
 	client := attack.NewUnauthHTTPClient(opts, vars)
 
-	var incomplete error
+	var incomplete, unjudged error
 	findings, err := probeCandidates(vars.BaseURL, func(ep string) ([]attack.Finding, bool) {
 		result, reached, probeErr := e.probeEndpoint(ctx, client, ep)
 		if reached {
 			incomplete = probeErr
+		} else if unjudged == nil {
+			unjudged = probeErr
 		}
 		return result, reached
 	})
+	if len(findings) == 0 && incomplete == nil {
+		// A clean or unanswered later candidate must not hide an unjudged control.
+		incomplete = unjudged
+	}
 	if len(findings) != 0 || err != nil {
 		if incomplete != nil {
 			return findings, incomplete
@@ -117,6 +123,10 @@ func (e *BatchBypassExecutor) probeEndpoint(ctx context.Context, client *attack.
 		findings, err := e.probeMethodGate(ctx, client, session)
 		return findings, true, err
 
+	case hasAuthError(ctrl.Body):
+		return nil, false, fmt.Errorf("%w: the initialize control at %s returned an auth error that did not match the request",
+			attack.ErrInconclusive, ep)
+
 	default:
 		return nil, false, nil // not an MCP endpoint
 	}
@@ -190,8 +200,11 @@ func ambiguousMCPSingleResponse(resp *attack.Response, requestID int) bool {
 	if isAuthRejection(resp, requestID) {
 		return false
 	}
+	if hasAuthError(resp.Body) {
+		return true // an auth error for another request, or alongside a result
+	}
 	if !resp.IsSuccess() {
-		return hasAuthError(resp.Body) // an auth error for some other request
+		return false
 	}
 	var response struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -266,8 +279,9 @@ func (e *BatchBypassExecutor) finding(ep, method, detail string) []attack.Findin
 
 // isAuthRejection reports whether a response is an authentication/authorization
 // rejection: an HTTP 401/403, or a JSON-RPC error carrying auth semantics (some
-// servers answer 200 with an error envelope). The error must carry the request ID,
-// or null from a gate that rejects before reading the request. A non-auth
+// servers answer 200 with an error envelope). The error must carry the request ID.
+// A null or missing ID also counts, since a gate can reject before reading the
+// request. Some servers send "result": null next to the error. A non-auth
 // rejection (parse error, invalid request) is deliberately not counted, so the
 // rule never attributes an unrelated failure to an auth bypass.
 func isAuthRejection(resp *attack.Response, requestID int) bool {
@@ -278,7 +292,7 @@ func isAuthRejection(resp *attack.Response, requestID int) bool {
 		return false
 	}
 	body, ok := parseResponseBody(resp.Body)
-	return ok && validRPCError(body) && (body["id"] == nil || matchesRPCID(body, requestID))
+	return ok && body["result"] == nil && (body["id"] == nil || matchesRPCID(body, requestID))
 }
 
 // hasAuthError reports whether a body carries an error with auth wording,
