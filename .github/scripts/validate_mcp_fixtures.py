@@ -37,7 +37,7 @@ is a difference the gate catches:
                                   keeps drift from firing where content was the
                                   defect, and vice versa (#229).
   mcp_vulnerable_version_*        affected releases through 2026.11.27 fire;
-                                  2026.12.18 and unknown identities stay silent.
+                                  2027.1.1 and unknown identities stay silent.
 
 Run by .github/workflows/validation.yml.
 """
