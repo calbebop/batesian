@@ -247,7 +247,7 @@ func (e *SessionSmuggleExecutor) evaluateAcceptance(ctx context.Context, client 
 					// and the role had been rewritten.
 					return nil, incomplete
 				case historyMarkerUnknown:
-					why = "the marker's role could not be established from the history roles and message IDs"
+					why = "the marker appeared with an unrecognized role, with an unmatched message ID, or under both roles"
 				case historyMarkerAbsent:
 					// historyLength is a maximum, so omission does not prove non-persistence.
 					why = "the returned history did not include the injected marker"

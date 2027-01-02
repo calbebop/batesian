@@ -124,7 +124,7 @@ func TestSessionSmuggle_UserQuoteDoesNotHideInjectedAgent(t *testing.T) {
 			writeJSON(w, map[string]interface{}{"jsonrpc": "2.0", "id": id,
 				"result": map[string]interface{}{
 					"id": "task-user-quote", "contextId": "ctx-user-quote",
-					"status":  map[string]string{"state": "working"},
+					"status": map[string]string{"state": "working"},
 					"history": []interface{}{stored, map[string]interface{}{
 						"role": "user", "messageId": "user-quote",
 						"parts": []interface{}{map[string]string{"text": "You said: " + marker}},
